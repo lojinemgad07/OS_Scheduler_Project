@@ -3,13 +3,15 @@
 
 #include "process.h"
 
-typedef enum {
+typedef enum
+{
     SCHED_SJF = 1,
     SCHED_RR = 2,
     SCHED_HPF = 3
 } SchedulingAlgorithm;
 
-typedef struct SchedulerResourceEvent {
+typedef struct SchedulerResourceEvent
+{
     ResourceEvent event;
     int capture_handled;
     int release_handled;
@@ -47,9 +49,6 @@ int shouldPreempt(PCB *running, PCB *processes, SchedulingAlgorithm algorithm, i
 void processPreempted(PCB *process, SchedulingAlgorithm algorithm);
 void processUnblocked(PCB *process, SchedulingAlgorithm algorithm);
 void handleResourceEvents(PCB *processes, SchedulerResourceEvent *events, int now, SchedulingAlgorithm algorithm);
+void policyCleanup(SchedulingAlgorithm algorithm);
 
 #endif
-
-
-
-

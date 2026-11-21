@@ -63,6 +63,11 @@ __attribute__((weak)) void handleResourceEvents(PCB *processes, SchedulerResourc
     (void)algorithm;
 }
 
+__attribute__((weak)) void policyCleanup(SchedulingAlgorithm algorithm)
+{
+    (void)algorithm;
+}
+
 static volatile sig_atomic_t stop_requested;
 
 static void requestStop(int sig)
@@ -86,6 +91,7 @@ static PCB *findProcess(PCB *head, int id)
 
 static int receiveMessages(int qid, PCB **head, PCB **tail, SchedulerResourceEvent **resource_head, int *input_ended, int *arrival_watermark, SchedulingAlgorithm algorithm)
 {
+    (void)algorithm;
     SchedulerMessage m;
 
     for (;;)
@@ -226,6 +232,7 @@ static int reapFinished(PCB *head, PCB **running, int now)
             }
             p->remaining_time = 0;
             p->finish_time = now;
+            loggerLogFinished(now, p);
             if (*running == p)
             {
                 *running = NULL;
@@ -245,6 +252,7 @@ static int reapFinished(PCB *head, PCB **running, int now)
                 return -1;
             }
             p->finish_time = now;
+            loggerLogFinished(now, p);
             if (*running == p)
             {
                 *running = NULL;
@@ -266,6 +274,7 @@ static int hasReadyProcess(PCB *head, PCB *running)
     }
     return 0;
 }
+
 static int allFinished(PCB *head)
 {
     if (!head)
@@ -366,6 +375,12 @@ int main(int argc, char **argv)
     }
     initClk();
 
+    if (loggerInit("scheduler.log") == -1)
+    {
+        destroyClk(false);
+        return 1;
+    }
+
     PCB *processes = NULL;
     PCB *tail = NULL;
     PCB *running = NULL;
@@ -406,6 +421,10 @@ int main(int argc, char **argv)
         }
         if (running && running->state != RUNNING)
         {
+            if (running->state != FINISHED)
+            {
+                loggerLogStopped(now, running);
+            }
             running = NULL;
             quantum_used = 0;
             switch_pending = 1;
@@ -462,6 +481,7 @@ int main(int argc, char **argv)
                     perror("stopProcess");
                     break;
                 }
+                loggerLogStopped(now, stopped);
                 processPreempted(stopped, algorithm);
                 running = NULL;
                 quantum_used = 0;
@@ -505,11 +525,16 @@ int main(int argc, char **argv)
                         {
                             next->first_start_time = now;
                         }
+                        loggerLogStarted(now, next);
                     }
-                    else if (resumeProcess(next) == -1)
+                    else
                     {
-                        perror("resumeProcess");
-                        break;
+                        if (resumeProcess(next) == -1)
+                        {
+                            perror("resumeProcess");
+                            break;
+                        }
+                        loggerLogResumed(now, next);
                     }
 
                     next->last_start_time = now;
@@ -535,6 +560,7 @@ int main(int argc, char **argv)
 
                 if (input_ended && allFinished(processes))
                 {
+                    loggerWritePerf("scheduler.perf", processes);
                     break;
                 }
                 if (input_ended && !warned_no_policy)
@@ -551,6 +577,8 @@ int main(int argc, char **argv)
         usleep(1000);
     }
 
+    loggerClose();
+    policyCleanup(algorithm);
     terminateChildren(processes);
     destroyClk(false);
     freeData(processes, resources);
