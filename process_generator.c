@@ -247,9 +247,8 @@ int main(void)
         goto fail;
     }
 
-    printf("Scheduling algorithm: 1) SJF  2) RR  3) HPF\nChoice: ");
-    fflush(stdout);
-    if (scanf("%d", &algorithm) != 1 || algorithm < 1 || algorithm > 3) {
+    printf("Scheduling algorithm: 1) SJF  2) RR  3) HPF  4) HPF with Aging\nChoice: ");    fflush(stdout);
+    if (scanf("%d", &algorithm) != 1 || algorithm < 1 || algorithm > 4) {
         fprintf(stderr, "invalid algorithm\n");
         goto fail;
     }

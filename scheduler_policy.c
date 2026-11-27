@@ -1,6 +1,7 @@
 #include "scheduler_policy.h"
 #include "sjf.h"
 #include "rr.h"
+#include "hpf_aging.h"
 
 #include <stddef.h>
 
@@ -22,13 +23,71 @@ __attribute__((weak)) int hpfShouldPreempt(PCB *running, PCB *processes, int now
 }
 __attribute__((weak)) void hpfPreempted(PCB *process) { (void)process; }
 __attribute__((weak)) void hpfUnblocked(PCB *process) { (void)process; }
-__attribute__((weak)) void hpfHandleResourceEvents(PCB *processes, SchedulerResourceEvent *events, int now)
+__attribute__((weak)) void hpfHandleResourceEvents(PCB *running, PCB *processes, SchedulerResourceEvent *events, int now)
 {
+    (void)running;
     (void)processes;
     (void)events;
     (void)now;
 }
 __attribute__((weak)) void hpfCleanup(void) {}
+
+
+
+__attribute__((weak)) void hpfAgingArrived(PCB *p)
+{
+    (void)p;
+}
+
+__attribute__((weak)) PCB *hpfAgingSelectNext(PCB *p, int now)
+{
+    (void)p;
+    (void)now;
+    return NULL;
+}
+
+__attribute__((weak)) void hpfAgingDispatched(PCB *p)
+{
+    (void)p;
+}
+
+__attribute__((weak)) int hpfAgingShouldPreempt(
+    PCB *running, PCB *processes, int now)
+{
+    (void)running;
+    (void)processes;
+    (void)now;
+    return 0;
+}
+
+__attribute__((weak)) void hpfAgingPreempted(PCB *p)
+{
+    (void)p;
+}
+
+__attribute__((weak)) void hpfAgingUnblocked(PCB *p)
+{
+    (void)p;
+}
+
+__attribute__((weak)) void hpfAgingHandleResourceEvents(
+    PCB *running,
+    PCB *processes,
+    SchedulerResourceEvent *events,
+    int now)
+{
+    (void)running;
+    (void)processes;
+    (void)events;
+    (void)now;
+}
+
+__attribute__((weak)) void hpfAgingCleanup(void) {}
+
+
+
+
+
 
 void processArrived(PCB *process, SchedulingAlgorithm algorithm)
 {
@@ -42,6 +101,9 @@ void processArrived(PCB *process, SchedulingAlgorithm algorithm)
         break;
     case SCHED_HPF:
         hpfArrived(process);
+        break;
+    case SCHED_HPF_AGING:
+        hpfAgingArrived(process);
         break;
     }
 }
@@ -57,6 +119,8 @@ PCB *selectNextProcess(PCB *processes, SchedulingAlgorithm algorithm, int now, i
         return rrSelectNext();
     case SCHED_HPF:
         return hpfSelectNext(processes, now);
+    case SCHED_HPF_AGING:
+        return hpfAgingSelectNext(processes, now);
     }
     return NULL;
 }
@@ -74,6 +138,9 @@ void processDispatched(PCB *process, SchedulingAlgorithm algorithm)
     case SCHED_HPF:
         hpfDispatched(process);
         break;
+    case SCHED_HPF_AGING:
+        hpfAgingDispatched(process);
+        break;
     }
 }
 
@@ -87,6 +154,8 @@ int shouldPreempt(PCB *running, PCB *processes, SchedulingAlgorithm algorithm, i
         return rrShouldPreempt(running, quantum, quantum_used);
     case SCHED_HPF:
         return hpfShouldPreempt(running, processes, now);
+    case SCHED_HPF_AGING:
+        return hpfAgingShouldPreempt(running, processes, now);
     }
     return 0;
 }
@@ -103,6 +172,9 @@ void processPreempted(PCB *process, SchedulingAlgorithm algorithm)
     case SCHED_HPF:
         hpfPreempted(process);
         break;
+    case SCHED_HPF_AGING:
+        hpfAgingPreempted(process);
+        break;
     }
 }
 
@@ -112,13 +184,21 @@ void processUnblocked(PCB *process, SchedulingAlgorithm algorithm)
     {
         hpfUnblocked(process);
     }
+    else if (algorithm == SCHED_HPF_AGING)
+    {
+        hpfAgingUnblocked(process);
+    }
 }
 
-void handleResourceEvents(PCB *processes, SchedulerResourceEvent *events, int now, SchedulingAlgorithm algorithm)
+void handleResourceEvents(PCB *running, PCB *processes, SchedulerResourceEvent *events, int now, SchedulingAlgorithm algorithm)
 {
     if (algorithm == SCHED_HPF)
     {
-        hpfHandleResourceEvents(processes, events, now);
+        hpfHandleResourceEvents(running, processes, events, now);
+    }
+    else if (algorithm == SCHED_HPF_AGING)
+    {
+        hpfAgingHandleResourceEvents(running, processes, events, now);
     }
 }
 
@@ -135,5 +215,16 @@ void policyCleanup(SchedulingAlgorithm algorithm)
     case SCHED_HPF:
         hpfCleanup();
         break;
+    case SCHED_HPF_AGING:
+        hpfAgingCleanup();
+        break;
+    }
+}
+
+void updatePolicyPriorities(PCB *processes,int now,SchedulingAlgorithm algorithm)
+{
+    if (algorithm == SCHED_HPF_AGING)
+    {
+        hpfAgingUpdatePriorities(processes, now);
     }
 }

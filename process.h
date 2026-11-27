@@ -37,6 +37,9 @@ typedef struct PCB {
     int original_priority;
     int effective_priority;
 
+    int aging_priority;
+    int ready_since;
+
     /* Timing information */
     int first_start_time;
     int last_start_time;
@@ -49,6 +52,8 @@ typedef struct PCB {
     ProcessState state;
     int policy_registered;
     int needs_ready_queue_update;
+
+    int heap_index;   
 
     /* Linked-list support */
     struct PCB *next;

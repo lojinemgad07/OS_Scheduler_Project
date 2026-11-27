@@ -1,4 +1,4 @@
-POLICY_SOURCES ?= sjf.c rr.c logger.c scheduler_policy.c
+POLICY_SOURCES ?= sjf.c rr.c hpf.c hpf_aging.c hpf_heap.c resource_manager.c logger.c scheduler_policy.c
 build:
 	gcc process_generator.c -o process_generator.out
 	gcc clk.c -o clk.out

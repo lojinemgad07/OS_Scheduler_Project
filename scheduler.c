@@ -10,6 +10,9 @@
 #include <sys/msg.h>
 #include <sys/wait.h>
 
+
+
+
 /* Weak defaults keep the coordinator buildable before policy files are merged. */
 __attribute__((weak)) void processArrived(PCB *process, SchedulingAlgorithm algorithm)
 {
@@ -55,18 +58,29 @@ __attribute__((weak)) void processUnblocked(PCB *process, SchedulingAlgorithm al
     (void)algorithm;
 }
 
-__attribute__((weak)) void handleResourceEvents(PCB *processes, SchedulerResourceEvent *events, int now, SchedulingAlgorithm algorithm)
+__attribute__((weak)) void handleResourceEvents(
+    PCB *running,
+    PCB *processes,
+    SchedulerResourceEvent *events,
+    int now,
+    SchedulingAlgorithm algorithm)
 {
+    (void)running;
     (void)processes;
     (void)events;
     (void)now;
     (void)algorithm;
 }
-
 __attribute__((weak)) void policyCleanup(SchedulingAlgorithm algorithm)
 {
     (void)algorithm;
 }
+
+
+
+
+
+
 
 static volatile sig_atomic_t stop_requested;
 
@@ -133,6 +147,8 @@ static int receiveMessages(int qid, PCB **head, PCB **tail, SchedulerResourceEve
                 return -1;
             }
 
+            
+
             p->id = m.id;
             p->arrival_time = m.arrival;
             p->runtime = m.runtime;
@@ -143,7 +159,11 @@ static int receiveMessages(int qid, PCB **head, PCB **tail, SchedulerResourceEve
             p->last_start_time = -1;
             p->finish_time = -1;
             p->pid = 0;
+            p->heap_index = -1;
             p->state = NEW;
+
+            p->aging_priority = m.priority;
+            p->ready_since = -1;
 
             if (*tail)
             {
@@ -336,7 +356,7 @@ int main(int argc, char **argv)
 
     char *end;
     long algorithm_arg = strtol(argv[1], &end, 10);
-    if (*end || algorithm_arg < SCHED_SJF || algorithm_arg > SCHED_HPF)
+    if (*end || algorithm_arg < SCHED_SJF || algorithm_arg > SCHED_HPF_AGING)
     {
         fprintf(stderr, "scheduler: invalid algorithm\n");
         return 2;
@@ -410,15 +430,19 @@ int main(int argc, char **argv)
         }
 
         /* Running-process resource events precede completion at this tick. */
-        handleResourceEvents(processes, resources, now, algorithm);
+        handleResourceEvents(running,processes, resources, now, algorithm);
         for (PCB *p = processes; p; p = p->next)
         {
             if (p->needs_ready_queue_update)
-            {
-                processUnblocked(p, algorithm);
-                p->needs_ready_queue_update = 0;
-            }
+          {
+            if (algorithm == SCHED_HPF_AGING)
+              p->ready_since = now;
+
+             processUnblocked(p, algorithm);
+             p->needs_ready_queue_update = 0;
+          }
         }
+        //lw became blocked
         if (running && running->state != RUNNING)
         {
             if (running->state != FINISHED)
@@ -448,7 +472,11 @@ int main(int argc, char **argv)
             {
                 p->waiting_time += now - p->arrival_time;
                 p->state = READY;
-                processArrived(p, algorithm);
+
+             if (algorithm == SCHED_HPF_AGING)
+                p->ready_since = now;
+
+              processArrived(p, algorithm);
                 p->policy_registered = 1;
             }
         }
@@ -459,6 +487,8 @@ int main(int argc, char **argv)
             usleep(1000);
             continue;
         }
+
+        updatePolicyPriorities(processes, now, algorithm);
 
         if (running)
         {
@@ -482,6 +512,8 @@ int main(int argc, char **argv)
                     break;
                 }
                 loggerLogStopped(now, stopped);
+                if (algorithm == SCHED_HPF_AGING)
+                 stopped->ready_since = now;
                 processPreempted(stopped, algorithm);
                 running = NULL;
                 quantum_used = 0;
