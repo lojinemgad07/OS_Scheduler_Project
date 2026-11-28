@@ -9,7 +9,6 @@
 static HPFHeap agingReadyHeap = {0};
 
 
-// Called when a new process arrives.
 void hpfAgingArrived(PCB *process)
 {
     if (process == NULL)
@@ -26,7 +25,6 @@ void hpfAgingArrived(PCB *process)
 }
 
 
-// Return the highest-priority READY process.
 PCB *hpfAgingSelectNext(PCB *processes, int now)
 {
     (void)processes;
@@ -36,7 +34,6 @@ PCB *hpfAgingSelectNext(PCB *processes, int now)
 }
 
 
-// Called after the process becomes RUNNING.
 void hpfAgingDispatched(PCB *process)
 {
     if (process == NULL)
@@ -49,16 +46,13 @@ void hpfAgingDispatched(PCB *process)
         exit(EXIT_FAILURE);
     }
 
-    // Dispatch ends the current READY aging period.
     process->aging_priority = process->original_priority;
     process->ready_since = -1;
 
-    // Recalculate priority using the RUNNING inheritance rule.
     resourceAgingRefreshPriority(process, &agingReadyHeap);
 }
 
 
-// Check whether a READY process should preempt the RUNNING process.
 int hpfAgingShouldPreempt(PCB *running, PCB *processes, int now)
 {
     (void)processes;
@@ -72,13 +66,6 @@ int hpfAgingShouldPreempt(PCB *running, PCB *processes, int now)
     if (best == NULL)
         return 0;
 
-    /*
-       READY process:
-       effective_priority = better of aging and inherited priority.
-
-       RUNNING process:
-       original priority unless it inherits a better priority.
-    */
     int runningPriority =
         resourceAgingRunningPriority(running);
 
@@ -86,13 +73,11 @@ int hpfAgingShouldPreempt(PCB *running, PCB *processes, int now)
 }
 
 
-// Called when a RUNNING process is preempted.
 void hpfAgingPreempted(PCB *process)
 {
     if (process == NULL)
         return;
 
-    // ready_since is assigned by scheduler.c.
     process->aging_priority = process->original_priority;
 
     resourceAgingRefreshPriority(process, &agingReadyHeap);
@@ -105,13 +90,11 @@ void hpfAgingPreempted(PCB *process)
 }
 
 
-// Called when a blocked process becomes READY.
 void hpfAgingUnblocked(PCB *process)
 {
     if (process == NULL)
         return;
 
-    // ready_since is assigned by scheduler.c.
     process->aging_priority = process->original_priority;
     resourceAgingRefreshPriority(process, &agingReadyHeap);
 
@@ -123,7 +106,6 @@ void hpfAgingUnblocked(PCB *process)
 }
 
 
-// Update aging priorities of all READY processes.
 void hpfAgingUpdatePriorities(PCB *processes, int now)
 {
     for (PCB *p = processes; p != NULL; p = p->next)
@@ -150,14 +132,12 @@ void hpfAgingUpdatePriorities(PCB *processes, int now)
         {
             p->aging_priority = newAgingPriority;
 
-            // Recalculate inheritance and update this process in the heap.
             resourceAgingRefreshPriority(p, &agingReadyHeap);
         }
     }
 }
 
 
-// Handle resource events using the Algorithm 4 resource functions.
 void hpfAgingHandleResourceEvents(
     PCB *running,
     PCB *processes,
@@ -174,7 +154,6 @@ void hpfAgingHandleResourceEvents(
 }
 
 
-// Free Algorithm 4's heap and resource structures.
 void hpfAgingCleanup(void)
 {
     heapFree(&agingReadyHeap);

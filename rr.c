@@ -78,7 +78,6 @@ void rrDispatched(PCB *process)
         return;
     }
 
-    /* Defensive removal if a different node was dispatched */
     RRNode *prev = NULL;
     RRNode *curr = q_head;
     while (curr)
@@ -111,7 +110,6 @@ int rrShouldPreempt(PCB *running, int quantum, int quantum_used)
     {
         return 0;
     }
-    /* Only preempt when quantum expired AND another process is READY. */
     return (quantum_used >= quantum) && (rrSelectNext() != NULL);
 }
 

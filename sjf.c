@@ -7,7 +7,6 @@ static PCB **heap = NULL;
 static size_t heap_size = 0;
 static size_t heap_cap = 0;
 
-/* Returns nonzero if a has strictly higher SJF priority than b. */
 static int sjfBefore(const PCB *a, const PCB *b)
 {
     if (a->runtime != b->runtime)
@@ -122,7 +121,6 @@ void sjfDispatched(PCB *process)
         return;
     }
 
-    /* Fallback if a non-root node is dispatched */
     for (size_t i = 0; i < heap_size; ++i)
     {
         if (heap[i] == process)

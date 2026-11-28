@@ -13,7 +13,6 @@
 
 
 
-/* Weak defaults keep the coordinator buildable before policy files are merged. */
 __attribute__((weak)) void processArrived(PCB *process, SchedulingAlgorithm algorithm)
 {
     (void)process;
@@ -447,7 +446,6 @@ int main(int argc, char **argv)
             break;
         }
 
-        /* Running-process resource events precede completion at this tick. */
         handleResourceEvents(running,processes, resources, now, algorithm);
         for (PCB *p = processes; p; p = p->next)
         {
@@ -460,7 +458,6 @@ int main(int argc, char **argv)
              p->needs_ready_queue_update = 0;
           }
         }
-        //lw became blocked
         if (running && running->state != RUNNING)
         {
             if (running->state != FINISHED)
@@ -483,7 +480,6 @@ int main(int argc, char **argv)
             switch_pending = 1;
         }
 
-        /* Admit arrivals after running-process events and finishes. */
         for (PCB *p = processes; p; p = p->next)
         {
             if (!p->policy_registered && p->arrival_time <= now)
@@ -499,7 +495,6 @@ int main(int argc, char **argv)
             }
         }
 
-        /* Wait for the generator's same-tick arrival batch before RR decisions. */
         if (!input_ended && arrival_watermark < now)
         {
             usleep(1000);
@@ -545,7 +540,6 @@ int main(int argc, char **argv)
             }
             else if (rr_quantum_expired)
             {
-                /* Continue with another quantum; no stop or context switch occurs. */
                 quantum_used %= quantum;
             }
         }
@@ -610,8 +604,7 @@ int main(int argc, char **argv)
                     switching_until = -1;
                     last_time = now;
 
-                    /* HPF dispatches the switch-start choice, then checks
-                       arrivals admitted at this same tick for preemption. */
+                   
 if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
     !(algorithm == SCHED_HPF_AGING &&
       now == running->last_start_time &&

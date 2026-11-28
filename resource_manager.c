@@ -10,7 +10,6 @@
 static Resource *resourceHead = NULL;
 
 
-// Search List B using the resource ID.
 static Resource *findResource(const char *id)
 {
     if (id == NULL)
@@ -30,7 +29,6 @@ static Resource *findResource(const char *id)
 }
 
 
-// Find an existing resource or create a new node.
 static Resource *getOrCreateResource(const char *id)
 {
     if (id == NULL || strlen(id) >= sizeof(((Resource *)0)->id))
@@ -64,7 +62,6 @@ static Resource *getOrCreateResource(const char *id)
 }
 
 
-// Recalculate the effective priority of the resource holder.
 static void updateInheritance(Resource *resource, HPFHeap *heap)
 {
     if (resource == NULL || resource->holder == NULL)
@@ -74,7 +71,6 @@ static void updateInheritance(Resource *resource, HPFHeap *heap)
 
     int bestPriority = holder->original_priority;
 
-    // Check all processes waiting for this resource.
     BlockedNode *current = resource->waiting_head;
 
     while (current != NULL)
@@ -91,18 +87,15 @@ static void updateInheritance(Resource *resource, HPFHeap *heap)
         current = current->next;
     }
 
-    // Update priority and heap only if priority changed.
     if (holder->effective_priority != bestPriority)
     {
         holder->effective_priority = bestPriority;
 
-        // Updates the holder if it is currently in the READY heap.
         heapUpdatePriority(heap, holder);
     }
 }
 
 
-// Capture a resource or block the requesting process.
 static int captureResource(
     PCB *process,
     const char *resource_id,
@@ -119,21 +112,18 @@ static int captureResource(
     if (resource == NULL)
         return -1;
 
-    // CASE 1: Resource is free.
     if (resource->holder == NULL)
     {
         resource->holder = process;
         return 0;
     }
 
-    // Prevent a process from capturing the same resource twice.
     if (resource->holder == process)
     {
         errno = EINVAL;
         return -1;
     }
 
-    // CASE 2: Resource is occupied.
 
     BlockedNode *node = malloc(sizeof(BlockedNode));
 
@@ -145,25 +135,21 @@ static int captureResource(
 
     node->process = process;
 
-    // Block the requesting process.
     if (blockProcess(process) == -1)
     {
         free(node);
         return -1;
     }
 
-    // Add it to the resource's waiting list.
     node->next = resource->waiting_head;
     resource->waiting_head = node;
 
-    // The holder inherits the best waiting priority.
     updateInheritance(resource, heap);
 
     return 0;
 }
 
 
-// Release a resource and transfer it to the highest-priority waiter.
 static int releaseResource(
     PCB *process,
     const char *resource_id,
@@ -189,9 +175,7 @@ static int releaseResource(
     BlockedNode *previous = NULL;
     BlockedNode *current = resource->waiting_head;
 
-    // Find the highest-priority blocked process.
-    // Smaller priority number = higher priority.
-    // Smaller process ID breaks priority ties.
+   
     while (current != NULL)
     {
         PCB *candidate = current->process;
@@ -216,28 +200,23 @@ static int releaseResource(
 
     PCB *oldHolder = process;
 
-    // CASE 1: Nobody is waiting.
     if (bestNode == NULL)
     {
         resource->holder = NULL;
     }
     else
     {
-        // CASE 2: Transfer ownership to the best waiter.
         PCB *newHolder = bestNode->process;
 
-        // Remove the selected node from the waiting list.
         if (bestPrevious == NULL)
             resource->waiting_head = bestNode->next;
         else
             bestPrevious->next = bestNode->next;
 
-        // Transfer ownership before unblocking.
         resource->holder = newHolder;
 
         if (unblockProcess(newHolder) == -1)
         {
-            // Restore the original waiting list and ownership.
             if (bestPrevious == NULL)
                 resource->waiting_head = bestNode;
             else
@@ -250,16 +229,13 @@ static int releaseResource(
 
         free(bestNode);
 
-        // The new holder inherits from any remaining waiters.
         updateInheritance(resource, heap);
     }
 
-    // Restore the old holder's original priority.
     if (oldHolder->effective_priority != oldHolder->original_priority)
     {
         oldHolder->effective_priority = oldHolder->original_priority;
 
-        // Update its position if it is in the READY heap.
         heapUpdatePriority(heap, oldHolder);
     }
 
@@ -267,8 +243,6 @@ static int releaseResource(
 }
 
 
-// Main resource-event handler.
-// Called on every scheduler pass.
 void resourceHandleEvents(
     PCB *running,
     PCB *processes,
@@ -283,9 +257,7 @@ void resourceHandleEvents(
         running->state != RUNNING)
         return;
 
-    /*
-       PASS 1: Process releases first.
-    */
+
     for (SchedulerResourceEvent *e = events;
          e != NULL;
          e = e->next)
@@ -311,9 +283,7 @@ void resourceHandleEvents(
         }
     }
 
-    /*
-       PASS 2: Process captures.
-    */
+
     for (SchedulerResourceEvent *e = events;
          e != NULL;
          e = e->next)
@@ -335,11 +305,8 @@ void resourceHandleEvents(
                 return;
             }
 
-            // The request has been handled,
-            // even if the process became BLOCKED.
             e->capture_handled = 1;
 
-            // Stop processing events for a blocked process.
             if (running->state != RUNNING)
                 return;
         }
@@ -347,7 +314,6 @@ void resourceHandleEvents(
 }
 
 
-// Free List B and all its waiting-list nodes.
 void resourceCleanup(void)
 {
     Resource *current = resourceHead;
@@ -377,12 +343,7 @@ void resourceCleanup(void)
 
 
 
-/* ============================================================
-   Algorithm 4: AGING-AWARE RESOURCE MANAGEMENT
-   ============================================================ */
 
-// Calculate the best inherited priority for a process.
-// Returns original/aging baseline if no inheritance is active.
 static int resourceAgingBestPriority(PCB *process, int basePriority)
 {
     int bestPriority = basePriority;
@@ -411,8 +372,7 @@ static int resourceAgingBestPriority(PCB *process, int basePriority)
 }
 
 
-// Recalculate a process's effective priority.
-// READY uses aging priority; RUNNING uses original priority.
+
 void resourceAgingRefreshPriority(PCB *process, HPFHeap *heap)
 {
     if (process == NULL)
@@ -438,7 +398,6 @@ void resourceAgingRefreshPriority(PCB *process, HPFHeap *heap)
 }
 
 
-// Return the priority used for comparing a RUNNING process.
 int resourceAgingRunningPriority(PCB *process)
 {
     if (process == NULL)
@@ -454,7 +413,6 @@ int resourceAgingRunningPriority(PCB *process)
 }
 
 
-// Algorithm 4 inheritance update for one resource.
 static void updateInheritanceAging(Resource *resource, HPFHeap *heap)
 {
     if (resource == NULL || resource->holder == NULL)
@@ -464,7 +422,6 @@ static void updateInheritanceAging(Resource *resource, HPFHeap *heap)
 }
 
 
-// Capture a resource using Algorithm 4.
 static int captureResourceAging(
     PCB *process,
     const char *resource_id,
@@ -518,7 +475,6 @@ static int captureResourceAging(
 }
 
 
-// Release a resource using Algorithm 4.
 static int releaseResourceAging(
     PCB *process,
     const char *resource_id,
@@ -599,14 +555,12 @@ static int releaseResourceAging(
         updateInheritanceAging(resource, heap);
     }
 
-    // Recalculate old holder across ALL resources it may still hold.
     resourceAgingRefreshPriority(oldHolder, heap);
 
     return 0;
 }
 
 
-// Main Algorithm 4 resource-event handler.
 void resourceHandleEventsAging(
     PCB *running,
     PCB *processes,
@@ -621,7 +575,6 @@ void resourceHandleEventsAging(
         running->state != RUNNING)
         return;
 
-    // Process releases before captures.
     for (SchedulerResourceEvent *e = events;
          e != NULL;
          e = e->next)
@@ -647,7 +600,6 @@ void resourceHandleEventsAging(
         }
     }
 
-    // Process captures.
     for (SchedulerResourceEvent *e = events;
          e != NULL;
          e = e->next)

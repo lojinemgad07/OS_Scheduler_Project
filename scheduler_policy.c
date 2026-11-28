@@ -5,7 +5,6 @@
 
 #include <stddef.h>
 
-/* Member 3 will provide strong HPF definitions in hpf.c */
 __attribute__((weak)) void hpfArrived(PCB *process) { (void)process; }
 __attribute__((weak)) PCB *hpfSelectNext(PCB *processes, int now)
 {
@@ -149,7 +148,7 @@ int shouldPreempt(PCB *running, PCB *processes, SchedulingAlgorithm algorithm, i
     switch (algorithm)
     {
     case SCHED_SJF:
-        return 0; /* Non-preemptive */
+        return 0; 
     case SCHED_RR:
         return rrShouldPreempt(running, quantum, quantum_used);
     case SCHED_HPF:
