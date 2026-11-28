@@ -182,6 +182,48 @@ static int loadResources(const char *path, ResourceRecord **out, size_t *count)
     return 0;
 }
 
+static int validateResources(
+    const Process *processes,
+    size_t process_count,
+    const ResourceRecord *resources,
+    size_t resource_count)
+{
+    for (size_t i = 0; i < resource_count; ++i) {
+        const Process *owner = NULL;
+        for (size_t j = 0; j < process_count; ++j) {
+            if (processes[j].id == resources[i].pid) {
+                owner = &processes[j];
+                break;
+            }
+        }
+
+        if (owner == NULL) {
+            fprintf(stderr, "resources.txt: process %d does not exist\n", resources[i].pid);
+            return -1;
+        }
+        if (resources[i].capture < 1 ||
+            resources[i].release > owner->runtime) {
+            fprintf(stderr,
+                    "resources.txt: process %d resource interval must satisfy 1 <= capture < release <= runtime\n",
+                    resources[i].pid);
+            return -1;
+        }
+
+        for (size_t j = 0; j < i; ++j) {
+            if (resources[j].pid == resources[i].pid &&
+                resources[i].capture < resources[j].release &&
+                resources[j].capture < resources[i].release) {
+                fprintf(stderr,
+                        "resources.txt: process %d has overlapping resource intervals\n",
+                        resources[i].pid);
+                return -1;
+            }
+        }
+    }
+
+    return 0;
+}
+
 static int launch(const char *path, char *const args[])
 {
     pid_t child = fork();
@@ -244,6 +286,9 @@ int main(void)
 
     if (!process_count) {
         fprintf(stderr, "processes.txt contains no processes\n");
+        goto fail;
+    }
+    if (validateResources(processes, process_count, resources, resource_count)) {
         goto fail;
     }
 
