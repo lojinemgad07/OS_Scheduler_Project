@@ -159,6 +159,7 @@ static int receiveMessages(int qid, PCB **head, PCB **tail, SchedulerResourceEve
             p->last_start_time = -1;
             p->finish_time = -1;
             p->pid = 0;
+            p->control_fd = -1;
             p->heap_index = -1;
             p->state = NEW;
 
@@ -245,18 +246,14 @@ static int reapFinished(PCB *head, PCB **running, int now)
         pid_t result = waitpid(p->pid, &status, WNOHANG);
         if (result == p->pid)
         {
-            if (finishProcess(p) == -1)
+            if (p->remaining_time > 0)
             {
-                perror("finishProcess");
+                fprintf(stderr,
+                        "scheduler: process %d exited before its runtime elapsed\n",
+                        p->id);
                 return -1;
             }
-            p->remaining_time = 0;
-            p->finish_time = now;
-            loggerLogFinished(now, p);
-            if (*running == p)
-            {
-                *running = NULL;
-            }
+            p->pid = 0;
         }
         else if (result == -1 && errno != EINTR && errno != ECHILD)
         {
@@ -324,6 +321,11 @@ static void terminateChildren(PCB *head)
             {
             }
             p->pid = 0;
+        }
+        if (p->control_fd >= 0)
+        {
+            close(p->control_fd);
+            p->control_fd = -1;
         }
     }
 }
@@ -577,7 +579,7 @@ int main(int argc, char **argv)
                 {
                     if (next->pid == 0)
                     {
-                        if (startProcess(next) == -1)
+                        if (startProcess(next, now) == -1)
                         {
                             perror("startProcess");
                             break;
@@ -590,7 +592,7 @@ int main(int argc, char **argv)
                     }
                     else
                     {
-                        if (resumeProcess(next) == -1)
+                        if (resumeProcess(next, now) == -1)
                         {
                             perror("resumeProcess");
                             break;

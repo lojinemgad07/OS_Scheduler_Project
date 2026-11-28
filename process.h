@@ -45,8 +45,9 @@ typedef struct PCB {
     int last_start_time;
     int finish_time;
 
-    /* Linux process ID */
+    /* Linux process ID and scheduler-to-process clock sync pipe */
     pid_t pid;
+    int control_fd;
 
     /* Current state */
     ProcessState state;
