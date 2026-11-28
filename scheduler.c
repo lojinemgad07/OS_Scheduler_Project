@@ -345,6 +345,21 @@ static void freeData(PCB *head, SchedulerResourceEvent *resources)
     }
 }
 
+static int higherPriorityArrivedNow(PCB *processes, PCB *running, int now)
+{
+    for (PCB *p = processes; p != NULL; p = p->next)
+    {
+        if (p->state == READY &&
+            p->arrival_time == now &&
+            p->effective_priority < running->effective_priority)
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4)
@@ -498,13 +513,13 @@ int main(int argc, char **argv)
             int rr_queue_empty = rr_quantum_expired &&
                                  !hasReadyProcess(processes, running);
 
-            if (!rr_queue_empty &&
-                shouldPreempt(running,
-                              processes,
-                              algorithm,
-                              now,
-                              quantum,
-                              quantum_used))
+           if (!rr_queue_empty &&!(algorithm == SCHED_HPF_AGING &&now == running->last_start_time) &&
+    shouldPreempt(running,
+                  processes,
+                  algorithm,
+                  now,
+                  quantum,
+                  quantum_used))
             {
                 PCB *stopped = running;
                 if (stopProcess(stopped) == -1)
@@ -595,11 +610,12 @@ int main(int argc, char **argv)
 
                     /* HPF dispatches the switch-start choice, then checks
                        arrivals admitted at this same tick for preemption. */
-                    if ((algorithm == SCHED_HPF ||
-                         algorithm == SCHED_HPF_AGING) &&
-                        shouldPreempt(running, processes, algorithm,
-                                      now, quantum, quantum_used))
-                    {
+if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
+    !(algorithm == SCHED_HPF_AGING &&
+      now == running->last_start_time &&
+      !higherPriorityArrivedNow(processes, running, now)) &&
+    shouldPreempt(running, processes, algorithm,
+                  now, quantum, quantum_used))                    {
                         PCB *stopped = running;
                         if (stopProcess(stopped) == -1)
                         {
