@@ -42,16 +42,12 @@ void hpfAgingDispatched(PCB *process)
     if (process == NULL)
         return;
 
-    PCB *top = heapPeek(&agingReadyHeap);
-
-    if (top != process)
+    if (heapRemove(&agingReadyHeap, process) == -1)
     {
         fprintf(stderr,
-                "HPF Aging: Dispatched process does not match heap root\n");
+                "HPF Aging: Dispatched process is not in the ready heap\n");
         exit(EXIT_FAILURE);
     }
-
-    heapPop(&agingReadyHeap);
 
     // Dispatch ends the current READY aging period.
     process->aging_priority = process->original_priority;

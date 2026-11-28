@@ -410,6 +410,7 @@ int main(int argc, char **argv)
     int quantum_used = 0;
     int last_time = getClk();
     int switching_until = -1;
+    PCB *switch_target = NULL;
     int switch_pending = 0;
     int warned_no_policy = 0;
 
@@ -519,6 +520,11 @@ int main(int argc, char **argv)
                 quantum_used = 0;
                 switch_pending = 0;
                 switching_until = context_switch ? now + context_switch : now;
+                if (algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING)
+                {
+                    switch_target = selectNextProcess(
+                        processes, algorithm, now, quantum);
+                }
             }
             else if (rr_quantum_expired)
             {
@@ -529,7 +535,11 @@ int main(int argc, char **argv)
 
         if (!running && (switching_until < 0 || now >= switching_until))
         {
-            PCB *next = selectNextProcess(processes, algorithm, now, quantum);
+            PCB *next = switch_target;
+            if (next == NULL || next->state != READY || next->remaining_time <= 0)
+            {
+                next = selectNextProcess(processes, algorithm, now, quantum);
+            }
             if (next)
             {
                 if (next->state != READY || next->remaining_time <= 0)
@@ -542,6 +552,10 @@ int main(int argc, char **argv)
                 if (switch_pending && context_switch > 0 && switching_until < 0)
                 {
                     switching_until = now + context_switch;
+                    if (algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING)
+                    {
+                        switch_target = next;
+                    }
                     switch_pending = 0;
                 }
                 else
@@ -575,8 +589,34 @@ int main(int argc, char **argv)
                     running = next;
                     quantum_used = 0;
                     switch_pending = 0;
+                    switch_target = NULL;
                     switching_until = -1;
                     last_time = now;
+
+                    /* HPF dispatches the switch-start choice, then checks
+                       arrivals admitted at this same tick for preemption. */
+                    if ((algorithm == SCHED_HPF ||
+                         algorithm == SCHED_HPF_AGING) &&
+                        shouldPreempt(running, processes, algorithm,
+                                      now, quantum, quantum_used))
+                    {
+                        PCB *stopped = running;
+                        if (stopProcess(stopped) == -1)
+                        {
+                            perror("stopProcess after context switch");
+                            break;
+                        }
+                        loggerLogStopped(now, stopped);
+                        if (algorithm == SCHED_HPF_AGING)
+                            stopped->ready_since = now;
+                        processPreempted(stopped, algorithm);
+                        running = NULL;
+                        quantum_used = 0;
+                        switching_until = context_switch ?
+                            now + context_switch : now;
+                        switch_target = selectNextProcess(
+                            processes, algorithm, now, quantum);
+                    }
                 }
             }
             else
@@ -584,6 +624,7 @@ int main(int argc, char **argv)
                 if (switching_until >= 0 && now >= switching_until)
                 {
                     switching_until = -1;
+                    switch_target = NULL;
                 }
                 if (switching_until < 0)
                 {

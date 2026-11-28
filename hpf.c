@@ -27,15 +27,11 @@ PCB *hpfSelectNext(PCB *processes, int now)
 
 void hpfDispatched(PCB *process)
 {
-    PCB *top = heapPeek(&readyHeap);
-
-    if (top != process)
+    if (heapRemove(&readyHeap, process) == -1)
     {
-        fprintf(stderr, "HPF: Dispatched process does not match heap root\n");
+        fprintf(stderr, "HPF: Dispatched process is not in the ready heap\n");
         exit(EXIT_FAILURE);
     }
-
-    heapPop(&readyHeap);
 }
 
 int hpfShouldPreempt(PCB *running, PCB *processes, int now)

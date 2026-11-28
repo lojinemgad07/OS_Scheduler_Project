@@ -127,6 +127,51 @@ PCB *heapPop(HPFHeap *heap)
     return top;
 }
 
+int heapRemove(HPFHeap *heap, PCB *process)
+{
+    if (heap == NULL || process == NULL)
+        return -1;
+
+    int index = process->heap_index;
+    if (index < 0 || index >= heap->size || heap->arr[index] != process)
+        return -1;
+
+    process->heap_index = -1;
+    heap->size--;
+    if (index == heap->size)
+        return 0;
+
+    heap->arr[index] = heap->arr[heap->size];
+    heap->arr[index]->heap_index = index;
+
+    while (index > 0)
+    {
+        int parent = (index - 1) / 2;
+        if (!higherPriority(heap->arr[index], heap->arr[parent]))
+            break;
+        swap(heap, index, parent);
+        index = parent;
+    }
+
+    while (1)
+    {
+        int left = 2 * index + 1;
+        int right = 2 * index + 2;
+        int best = index;
+
+        if (left < heap->size && higherPriority(heap->arr[left], heap->arr[best]))
+            best = left;
+        if (right < heap->size && higherPriority(heap->arr[right], heap->arr[best]))
+            best = right;
+        if (best == index)
+            break;
+        swap(heap, index, best);
+        index = best;
+    }
+
+    return 0;
+}
+
 void heapUpdatePriority(HPFHeap *heap, PCB *p)
 {
     if (heap == NULL || p == NULL)

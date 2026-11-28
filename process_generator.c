@@ -26,6 +26,13 @@ static void onSignal(int sig)
     interrupted = 1;
 }
 
+static int compareProcessId(const void *a, const void *b)
+{
+    const Process *x = a;
+    const Process *y = b;
+    return (x->id > y->id) - (x->id < y->id);
+}
+
 static int compareProcess(const void *a, const void *b)
 {
     const Process *x = a;
@@ -72,9 +79,10 @@ static int loadProcesses(const char *path, Process **out, size_t *count)
         Process process;
         if (sscanf(line, "%d%d%d%d", &process.id, &process.arrival,
                    &process.runtime, &process.priority) != 4 ||
-            process.id < 0 || process.arrival < 0 || process.runtime <= 0) {
+            process.id < 0 || process.arrival < 1 || process.runtime <= 0 ||
+            process.priority < 0 || process.priority > 10) {
             fprintf(stderr,
-                    "%s:%d: expected id arrival runtime priority\n",
+                    "%s:%d: expected id, arrival >= 1, runtime > 0, priority in [0, 10]\n",
                     path,
                     line_number);
             free(items);
@@ -110,6 +118,16 @@ static int loadProcesses(const char *path, Process **out, size_t *count)
     }
 
     fclose(file);
+
+    qsort(items, used, sizeof(*items), compareProcessId);
+    for (size_t i = 1; i < used; ++i) {
+        if (items[i - 1].id == items[i].id) {
+            fprintf(stderr, "%s: duplicate process id %d\n", path, items[i].id);
+            free(items);
+            return -1;
+        }
+    }
+
     qsort(items, used, sizeof(*items), compareProcess);
     *out = items;
     *count = used;
