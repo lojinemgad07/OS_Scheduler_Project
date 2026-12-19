@@ -45,7 +45,7 @@ void memoryDestroy(MemoryManager *memory);
 /* Return 0 on success, 1 when no hole fits, and -1 on error. */
 int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
                    int requested_size, int *start, int *allocated_size);
-int memoryFree(MemoryManager *memory, int start, int allocated_size);
+int memoryFree(MemoryManager *memory,MemoryPolicy policy, int start, int allocated_size);
 int memoryIsFullyFree(const MemoryManager *memory, MemoryPolicy policy);
 
 /* Fragmentation metrics are measured after the selected second's memory events. */

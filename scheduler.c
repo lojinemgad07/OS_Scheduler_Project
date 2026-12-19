@@ -81,7 +81,7 @@ __attribute__((weak)) void policyCleanup(SchedulingAlgorithm algorithm)
 
 
 
-
+//for the mem queue
 typedef struct MemoryWaitNode {
     PCB *process;
     struct MemoryWaitNode *next;
@@ -242,7 +242,7 @@ static void accountElapsed(PCB *head, PCB *running, int *last_time, int now, int
 
 static int reapFinished(PCB *head, PCB **running, int now,
                         MemoryManager *memory, SchedulingAlgorithm algorithm,
-                        int *memory_freed)
+                        int *memory_freed,MemoryPolicy policy)
 {
     for (PCB *p = head; p; p = p->next)
     {
@@ -282,7 +282,7 @@ static int reapFinished(PCB *head, PCB **running, int now,
 
             if (algorithm == SCHED_RR && p->memory_allocated)
             {
-                if (memoryFree(memory, p->memory_start,
+                if (memoryFree(memory,policy, p->memory_start,
                                p->memory_block_size) == -1)
                 {
                     perror("memoryFree");
@@ -386,7 +386,7 @@ static int allocateForProcess(MemoryManager *memory, MemoryPolicy policy,
     if (memoryRecordAllocation(memory, process->memsize,
                                allocated_size) == -1)
     {
-        memoryFree(memory, start, allocated_size);
+        memoryFree(memory,policy, start, allocated_size);
         return -1;
     }
     if (memoryLogAllocation(now, process->memsize, process->id,
@@ -394,7 +394,7 @@ static int allocateForProcess(MemoryManager *memory, MemoryPolicy policy,
     {
         int saved_errno = errno;
         memoryRecordFree(memory, process->memsize, allocated_size);
-        memoryFree(memory, start, allocated_size);
+        memoryFree(memory,policy, start, allocated_size);
         errno = saved_errno;
         return -1;
     }
@@ -683,7 +683,7 @@ int main(int argc, char **argv)
 
         PCB *running_before_reap = running;
         if (reapFinished(processes, &running, now, &memory, algorithm,
-                         &memory_freed) == -1)
+                         &memory_freed,memory_policy) == -1)
         {
             fatal_error = 1;
             break;

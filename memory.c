@@ -96,6 +96,199 @@ static int allocateWorstFit(MemoryManager *memory, int requested_size,
     return 0;
 }
 
+//BUDDYYY
+static int GetBuddyorder(int requested_size)
+{
+    int size = 1;
+    int order = 0;
+
+    while (size < requested_size)
+    {
+        size *= 2;
+        order++;
+    }
+
+    return order;
+}
+
+
+static int InsertBuddy(MemoryManager *memory, int order, int start)
+{
+    MemoryBuddyBlock *node = malloc(sizeof(*node));
+
+    if (node == NULL)
+        return -1;
+
+    node->start = start;
+
+    MemoryBuddyBlock *current = memory->buddy_free[order];
+    MemoryBuddyBlock *previous = NULL;
+
+    // Find the correct insertion position
+    while (current != NULL && current->start < start)
+    {
+        previous = current;
+        current = current->next;
+    }
+
+    node->next = current;
+
+    if (previous == NULL)
+        memory->buddy_free[order] = node;
+    else
+        previous->next = node;
+
+    return 0;
+}
+
+
+static int allocateBuddy(MemoryManager *memory, int requested_size,int *start,int *allocated_size)
+{
+    int order = GetBuddyorder(requested_size);
+    int currentOrder = order;
+
+    // Search for a suitable free block
+    while (currentOrder <= MEMORY_BUDDY_MAX_ORDER &&
+           memory->buddy_free[currentOrder] == NULL)
+    {
+        currentOrder++;
+    }
+
+    // No suitable block exists
+    if (currentOrder > MEMORY_BUDDY_MAX_ORDER)
+        return 1;
+
+    int foundOrder = currentOrder;
+
+    // Remove the first block from the selected list
+    MemoryBuddyBlock *block = memory->buddy_free[currentOrder];
+
+    memory->buddy_free[currentOrder] = block->next;
+
+    int blockStart = block->start;
+
+    // Calculate the selected block size
+    int size = 1;
+
+    for (int i = 0; i < currentOrder; i++)
+        size *= 2;
+
+    // Split until we reach the required size
+    while (currentOrder > order)
+    {
+        size /= 2;
+        currentOrder--;
+
+        if (InsertBuddy(memory, currentOrder,
+                        blockStart + size) == -1)
+        {
+            // Undo completed splits if malloc fails
+            for (int j = currentOrder + 1; j < foundOrder; j++)
+            {
+                free(memory->buddy_free[j]);
+                memory->buddy_free[j] = NULL;
+            }
+
+            // Restore the original block
+            memory->buddy_free[foundOrder] = block;
+
+            return -1;
+        }
+    }
+
+    free(block);
+
+    *start = blockStart;
+    *allocated_size = size;
+
+    return 0;
+}
+
+//lw for merging
+
+static int RemoveBuddy(MemoryManager *memory, int order, int start)
+{
+    MemoryBuddyBlock *current = memory->buddy_free[order];
+    MemoryBuddyBlock *previous = NULL;
+
+    while (current != NULL && current->start < start)
+    {
+        previous = current;
+        current = current->next;
+    }
+
+    // Buddy not found
+    if (current == NULL || current->start != start)
+        return 0;
+
+    // Remove the node
+    if (previous == NULL)
+        memory->buddy_free[order] = current->next;
+    else
+        previous->next = current->next;
+
+    free(current);
+
+    return 1;
+}
+
+
+static int freeBuddy(MemoryManager *memory, int start, int allocated_size)
+{
+    int size = allocated_size;
+    int order = GetBuddyorder(size);
+    int originalOrder = order;
+
+    int buddies[MEMORY_BUDDY_MAX_ORDER];
+
+    // Find all possible buddies
+    while (order < MEMORY_BUDDY_MAX_ORDER)
+    {
+        int buddyStart = start ^ size;
+
+        MemoryBuddyBlock *current = memory->buddy_free[order];
+
+        while (current != NULL && current->start < buddyStart)
+        {
+            current = current->next;
+        }
+
+        // Buddy not found, stop merging
+        if (current == NULL || current->start != buddyStart)
+            break;
+
+        // Remember the buddy to be removed
+        buddies[order] = buddyStart;
+
+        // Keep the smaller starting address
+        if (buddyStart < start)
+            start = buddyStart;
+
+        size *= 2;
+        order++;
+    }
+
+    // Insert the final merged block
+    if (InsertBuddy(memory, order, start) == -1)
+        return -1;
+
+    // Remove the old buddy blocks
+    for (int i = originalOrder; i < order; i++)
+    {
+        RemoveBuddy(memory, i, buddies[i]);
+    }
+
+    return 0;
+}
+
+
+
+
+
+
+
+
+
 int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
                    int requested_size, int *start, int *allocated_size)
 {
@@ -110,6 +303,7 @@ int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
         return allocateWorstFit(memory, requested_size, start, allocated_size);
     case MEMORY_POLICY_NEXT_FIT:
     case MEMORY_POLICY_BUDDY:
+        return allocateBuddy(memory, requested_size, start, allocated_size);
     case MEMORY_POLICY_BEST_FIT:
     default:
         errno = ENOTSUP;
@@ -117,12 +311,17 @@ int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
     }
 }
 
-int memoryFree(MemoryManager *memory, int start, int allocated_size)
+int memoryFree(MemoryManager *memory,MemoryPolicy policy, int start, int allocated_size)
 {
     if (memory == NULL || start < 0 || allocated_size <= 0 ||
         start > MEMORY_SIZE - allocated_size) {
         errno = EINVAL;
         return -1;
+    }
+
+    if (policy == MEMORY_POLICY_BUDDY)
+    {
+    return freeBuddy(memory, start, allocated_size);
     }
 
     MemoryHole *previous = NULL;
