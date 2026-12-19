@@ -4,6 +4,7 @@
 #include "ipc.h"
 #include "scheduler_policy.h"
 #include "logger.h"
+#include "memory.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -81,6 +82,11 @@ __attribute__((weak)) void policyCleanup(SchedulingAlgorithm algorithm)
 
 
 
+typedef struct MemoryWaitNode {
+    PCB *process;
+    struct MemoryWaitNode *next;
+} MemoryWaitNode;
+
 static volatile sig_atomic_t stop_requested;
 
 static void requestStop(int sig)
@@ -151,6 +157,8 @@ static int receiveMessages(int qid, PCB **head, PCB **tail, SchedulerResourceEve
             p->id = m.id;
             p->arrival_time = m.arrival;
             p->runtime = m.runtime;
+            p->memsize = m.memsize;
+            p->memory_start = -1;
             p->remaining_time = m.runtime;
             p->original_priority = m.priority;
             p->effective_priority = m.priority;
@@ -232,7 +240,9 @@ static void accountElapsed(PCB *head, PCB *running, int *last_time, int now, int
     *last_time = now;
 }
 
-static int reapFinished(PCB *head, PCB **running, int now)
+static int reapFinished(PCB *head, PCB **running, int now,
+                        MemoryManager *memory, SchedulingAlgorithm algorithm,
+                        int *memory_freed)
 {
     for (PCB *p = head; p; p = p->next)
     {
@@ -269,6 +279,31 @@ static int reapFinished(PCB *head, PCB **running, int now)
             }
             p->finish_time = now;
             loggerLogFinished(now, p);
+
+            if (algorithm == SCHED_RR && p->memory_allocated)
+            {
+                if (memoryFree(memory, p->memory_start,
+                               p->memory_block_size) == -1)
+                {
+                    perror("memoryFree");
+                    return -1;
+                }
+                if (memoryRecordFree(memory, p->memsize,
+                                     p->memory_block_size) == -1)
+                {
+                    perror("memoryRecordFree");
+                    return -1;
+                }
+                if (memoryLogFree(now, p->memsize, p->id, p->memory_start,
+                                  p->memory_block_size) == -1)
+                {
+                    perror("memory.log");
+                    return -1;
+                }
+                p->memory_allocated = 0;
+                *memory_freed = 1;
+            }
+
             if (*running == p)
             {
                 *running = NULL;
@@ -308,7 +343,139 @@ static int allFinished(PCB *head)
 
     return 1;
 }
+////phase2///
 
+static int enqueueMemoryWait(MemoryWaitNode **head, MemoryWaitNode **tail,
+                             PCB *process)
+{
+    MemoryWaitNode *node = malloc(sizeof(*node));
+    if (node == NULL)
+    {
+        return -1;
+    }
+    node->process = process;
+    node->next = NULL;
+
+    if (*tail != NULL)
+    {
+        (*tail)->next = node;
+    }
+    else
+    {
+        *head = node;
+    }
+    *tail = node;
+
+    process->memory_waiting = 1;
+    process->state = WAITING_MEMORY;
+    return 0;
+}
+
+static int allocateForProcess(MemoryManager *memory, MemoryPolicy policy,
+                              PCB *process, int now)
+{
+    int start;
+    int allocated_size;
+    int result = memoryAllocate(memory, policy, process->memsize,
+                                &start, &allocated_size);
+    if (result != 0)
+    {
+        return result;
+    }
+
+    if (memoryRecordAllocation(memory, process->memsize,
+                               allocated_size) == -1)
+    {
+        memoryFree(memory, start, allocated_size);
+        return -1;
+    }
+    if (memoryLogAllocation(now, process->memsize, process->id,
+                            start, allocated_size) == -1)
+    {
+        int saved_errno = errno;
+        memoryRecordFree(memory, process->memsize, allocated_size);
+        memoryFree(memory, start, allocated_size);
+        errno = saved_errno;
+        return -1;
+    }
+
+    process->memory_start = start;
+    process->memory_end = start + allocated_size - 1;
+    process->memory_block_size = allocated_size;
+    process->memory_allocated = 1;
+    return 0;
+}
+
+static void admitToReady(PCB *process, SchedulingAlgorithm algorithm, int now)
+{
+    if (now > process->arrival_time)
+    {
+        process->waiting_time += now - process->arrival_time;
+    }
+    process->memory_waiting = 0;
+    process->state = READY;
+    if (algorithm == SCHED_HPF_AGING)
+    {
+        process->ready_since = now;
+    }
+    processArrived(process, algorithm);
+    process->policy_registered = 1;
+}
+
+static int admitMemoryWaiters(MemoryManager *memory, MemoryPolicy policy,
+                              MemoryWaitNode **head, MemoryWaitNode **tail,
+                              SchedulingAlgorithm algorithm, int now)
+{
+    MemoryWaitNode *previous = NULL;
+    MemoryWaitNode *node = *head;
+
+    while (node != NULL)
+    {
+        MemoryWaitNode *next = node->next;
+        PCB *process = node->process;
+        int result = allocateForProcess(memory, policy, process, now);
+        if (result == -1)
+        {
+            return -1;
+        }
+        if (result == 1)
+        {
+            previous = node;
+            node = next;
+            continue;
+        }
+
+        if (previous != NULL)
+        {
+            previous->next = next;
+        }
+        else
+        {
+            *head = next;
+        }
+        if (*tail == node)
+        {
+            *tail = previous;
+        }
+
+        free(node);
+        admitToReady(process, algorithm, now);
+        node = next;
+    }
+
+    return 0;
+}
+
+static void freeMemoryWaiters(MemoryWaitNode *head)
+{
+    while (head != NULL)
+    {
+        MemoryWaitNode *next = head->next;
+        free(head);
+        head = next;
+    }
+}
+////phase2////
 static void terminateChildren(PCB *head)
 {
     for (PCB *p = head; p; p = p->next)
@@ -363,10 +530,10 @@ static int higherPriorityArrivedNow(PCB *processes, PCB *running, int now)
 
 int main(int argc, char **argv)
 {
-    if (argc != 4)
+    if (argc != 6)
     {
         fprintf(stderr,
-                "usage: scheduler algorithm quantum context_switch_time\n");
+                "usage: scheduler algorithm quantum context_switch_time memory_policy bonus_mode\n");
         return 2;
     }
 
@@ -396,6 +563,29 @@ int main(int argc, char **argv)
     }
     int context_switch = (int)context_arg;
 
+    long memory_policy_arg = strtol(argv[4], &end, 10);
+    if (*end || memory_policy_arg < MEMORY_POLICY_NONE ||
+        memory_policy_arg > MEMORY_POLICY_BEST_FIT ||
+        (algorithm == SCHED_RR &&
+         (memory_policy_arg < MEMORY_POLICY_WORST_FIT ||
+          memory_policy_arg > MEMORY_POLICY_BUDDY)) ||
+        (algorithm != SCHED_RR && memory_policy_arg != MEMORY_POLICY_NONE))
+    {
+        fprintf(stderr, "scheduler: invalid memory policy\n");
+        return 2;
+    }
+    MemoryPolicy memory_policy = (MemoryPolicy)memory_policy_arg;
+
+    long bonus_mode_arg = strtol(argv[5], &end, 10);
+    if (*end || bonus_mode_arg < MEMORY_BONUS_NONE ||
+        bonus_mode_arg > MEMORY_BONUS_BOTH ||
+        (algorithm != SCHED_RR && bonus_mode_arg != MEMORY_BONUS_NONE))
+    {
+        fprintf(stderr, "scheduler: invalid memory bonus mode\n");
+        return 2;
+    }
+    MemoryBonusMode bonus_mode = (MemoryBonusMode)bonus_mode_arg;
+
     struct sigaction sa;
     sa.sa_handler = requestStop;
     sigemptyset(&sa.sa_mask);
@@ -409,10 +599,27 @@ int main(int argc, char **argv)
         perror("scheduler msgget");
         return 1;
     }
-    initClk();
 
+    MemoryManager memory = {0};
+    if (memoryInit(&memory) == -1)
+    {
+        perror("memoryInit");
+        return 1;
+    }
+    memory.bonus_mode = bonus_mode;
+
+    initClk();
     if (loggerInit("scheduler.log") == -1)
     {
+        memoryDestroy(&memory);
+        destroyClk(false);
+        return 1;
+    }
+    if (memoryLogInit(algorithm == SCHED_RR) == -1)
+    {
+        perror("memory.log");
+        loggerClose();
+        memoryDestroy(&memory);
         destroyClk(false);
         return 1;
     }
@@ -421,6 +628,8 @@ int main(int argc, char **argv)
     PCB *tail = NULL;
     PCB *running = NULL;
     SchedulerResourceEvent *resources = NULL;
+    MemoryWaitNode *memory_wait_head = NULL;
+    MemoryWaitNode *memory_wait_tail = NULL;
     int input_ended = 0;
     int arrival_watermark = -1;
     int quantum_used = 0;
@@ -429,10 +638,12 @@ int main(int argc, char **argv)
     PCB *switch_target = NULL;
     int switch_pending = 0;
     int warned_no_policy = 0;
+    int fatal_error = 0;
 
     while (!stop_requested)
     {
         int now = getClk();
+        int memory_freed = 0;
         accountElapsed(processes, running, &last_time, now, &quantum_used);
 
         if (receiveMessages(qid,
@@ -446,17 +657,18 @@ int main(int argc, char **argv)
             break;
         }
 
-        handleResourceEvents(running,processes, resources, now, algorithm);
+        handleResourceEvents(running, processes, resources, now, algorithm);
         for (PCB *p = processes; p; p = p->next)
         {
             if (p->needs_ready_queue_update)
-          {
-            if (algorithm == SCHED_HPF_AGING)
-              p->ready_since = now;
-
-             processUnblocked(p, algorithm);
-             p->needs_ready_queue_update = 0;
-          }
+            {
+                if (algorithm == SCHED_HPF_AGING)
+                {
+                    p->ready_since = now;
+                }
+                processUnblocked(p, algorithm);
+                p->needs_ready_queue_update = 0;
+            }
         }
         if (running && running->state != RUNNING)
         {
@@ -470,8 +682,10 @@ int main(int argc, char **argv)
         }
 
         PCB *running_before_reap = running;
-        if (reapFinished(processes, &running, now) == -1)
+        if (reapFinished(processes, &running, now, &memory, algorithm,
+                         &memory_freed) == -1)
         {
+            fatal_error = 1;
             break;
         }
         if (running_before_reap && !running)
@@ -480,25 +694,56 @@ int main(int argc, char **argv)
             switch_pending = 1;
         }
 
-        for (PCB *p = processes; p; p = p->next)
+        /* Finish and free first; then scan memory waiters before new arrivals. */
+        if (algorithm == SCHED_RR && memory_freed &&
+            admitMemoryWaiters(&memory, memory_policy,
+                               &memory_wait_head, &memory_wait_tail,
+                               algorithm, now) == -1)
         {
-            if (!p->policy_registered && p->arrival_time <= now)
-            {
-                p->waiting_time += now - p->arrival_time;
-                p->state = READY;
-
-             if (algorithm == SCHED_HPF_AGING)
-                p->ready_since = now;
-
-              processArrived(p, algorithm);
-                p->policy_registered = 1;
-            }
+            perror("admitMemoryWaiters");
+            fatal_error = 1;
+            break;
         }
 
+        /* Wait until every arrival for this second is available before ordering them. */
         if (!input_ended && arrival_watermark < now)
         {
             usleep(1000);
             continue;
+        }
+
+        for (PCB *p = processes; p; p = p->next)
+        {
+            if (!p->policy_registered && !p->memory_waiting &&
+                p->arrival_time <= now)
+            {
+                if (algorithm == SCHED_RR)
+                {
+                    int result = allocateForProcess(&memory, memory_policy, p, now);
+                    if (result == -1)
+                    {
+                        perror("memory allocation");
+                        fatal_error = 1;
+                        break;
+                    }
+                    if (result == 1)
+                    {
+                        if (enqueueMemoryWait(&memory_wait_head,
+                                              &memory_wait_tail, p) == -1)
+                        {
+                            perror("memory wait queue");
+                            fatal_error = 1;
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                admitToReady(p, algorithm, now);
+            }
+        }
+        if (fatal_error)
+        {
+            break;
         }
 
         updatePolicyPriorities(processes, now, algorithm);
@@ -510,13 +755,11 @@ int main(int argc, char **argv)
             int rr_queue_empty = rr_quantum_expired &&
                                  !hasReadyProcess(processes, running);
 
-           if (!rr_queue_empty &&!(algorithm == SCHED_HPF_AGING &&now == running->last_start_time) &&
-    shouldPreempt(running,
-                  processes,
-                  algorithm,
-                  now,
-                  quantum,
-                  quantum_used))
+            if (!rr_queue_empty &&
+                !(algorithm == SCHED_HPF_AGING &&
+                  now == running->last_start_time) &&
+                shouldPreempt(running, processes, algorithm, now,
+                              quantum, quantum_used))
             {
                 PCB *stopped = running;
                 if (stopProcess(stopped) == -1)
@@ -526,7 +769,9 @@ int main(int argc, char **argv)
                 }
                 loggerLogStopped(now, stopped);
                 if (algorithm == SCHED_HPF_AGING)
-                 stopped->ready_since = now;
+                {
+                    stopped->ready_since = now;
+                }
                 processPreempted(stopped, algorithm);
                 running = NULL;
                 quantum_used = 0;
@@ -604,13 +849,13 @@ int main(int argc, char **argv)
                     switching_until = -1;
                     last_time = now;
 
-                   
-if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
-    !(algorithm == SCHED_HPF_AGING &&
-      now == running->last_start_time &&
-      !higherPriorityArrivedNow(processes, running, now)) &&
-    shouldPreempt(running, processes, algorithm,
-                  now, quantum, quantum_used))                    {
+                    if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
+                        !(algorithm == SCHED_HPF_AGING &&
+                          now == running->last_start_time &&
+                          !higherPriorityArrivedNow(processes, running, now)) &&
+                        shouldPreempt(running, processes, algorithm,
+                                      now, quantum, quantum_used))
+                    {
                         PCB *stopped = running;
                         if (stopProcess(stopped) == -1)
                         {
@@ -619,7 +864,9 @@ if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
                         }
                         loggerLogStopped(now, stopped);
                         if (algorithm == SCHED_HPF_AGING)
+                        {
                             stopped->ready_since = now;
+                        }
                         processPreempted(stopped, algorithm);
                         running = NULL;
                         quantum_used = 0;
@@ -644,8 +891,27 @@ if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
 
                 if (input_ended && allFinished(processes))
                 {
-                    loggerWritePerf("scheduler.perf", processes);
+                    if (loggerWritePerf("scheduler.perf", processes) == -1)
+                    {
+                        fatal_error = 1;
+                        break;
+                    }
+                    if (memory_wait_head != NULL ||
+                        (algorithm == SCHED_RR &&
+                         !memoryIsFullyFree(&memory, memory_policy)))
+                    {
+                        fprintf(stderr,
+                                "scheduler: finished with processes waiting or memory not fully free\n");
+                        fatal_error = 1;
+                        break;
+                    }
                     break;
+                }
+                if (input_ended && algorithm == SCHED_RR &&
+                    memory_wait_head != NULL)
+                {
+                    usleep(1000);
+                    continue;
                 }
                 if (input_ended && !warned_no_policy)
                 {
@@ -653,6 +919,7 @@ if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
                             "scheduler: no scheduling policy selected a READY "
                             "process; link the SJF/RR/HPF policy hooks\n");
                     warned_no_policy = 1;
+                    fatal_error = 1;
                     break;
                 }
             }
@@ -662,9 +929,12 @@ if ((algorithm == SCHED_HPF || algorithm == SCHED_HPF_AGING) &&
     }
 
     loggerClose();
+    memoryLogClose();
     policyCleanup(algorithm);
     terminateChildren(processes);
     destroyClk(false);
     freeData(processes, resources);
-    return stop_requested ? 130 : 0;
+    freeMemoryWaiters(memory_wait_head);
+    memoryDestroy(&memory);
+    return fatal_error ? 1 : (stop_requested ? 130 : 0);
 }

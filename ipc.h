@@ -16,6 +16,7 @@ typedef struct {
     int arrival;
     int runtime;
     int priority;
+    int memsize;
     int resource_count;
     char resource_id[32];
     int capture_time;

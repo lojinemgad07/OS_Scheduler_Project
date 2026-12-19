@@ -8,7 +8,8 @@ typedef enum {
     READY,
     RUNNING,
     BLOCKED,
-    FINISHED
+    FINISHED,
+    WAITING_MEMORY
 } ProcessState;
 
 typedef struct {
@@ -16,6 +17,7 @@ typedef struct {
     int arrival;
     int runtime;
     int priority;
+    int memsize;
 } Process;
 
 typedef struct PCB {
@@ -23,6 +25,12 @@ typedef struct PCB {
     int id;
     int arrival_time;
     int runtime;
+    int memsize;
+    int memory_start;
+    int memory_end;
+    int memory_block_size;
+    int memory_allocated;
+    int memory_waiting;
 
     int remaining_time;
     int executed_time;

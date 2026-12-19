@@ -3,6 +3,8 @@
 #include "ipc.h"
 
 #include <errno.h>
+#include <ctype.h>
+#include <string.h>
 #include <limits.h>
 #include <sys/msg.h>
 
@@ -77,12 +79,44 @@ static int loadProcesses(const char *path, Process **out, size_t *count)
         }
 
         Process process;
-        if (sscanf(line, "%d%d%d%d", &process.id, &process.arrival,
-                   &process.runtime, &process.priority) != 4 ||
-            process.id < 0 || process.arrival < 1 || process.runtime <= 0 ||
+        /////Phase 2//////
+        int consumed = 0;
+        if (sscanf(line, "%d%d%d%d%n", &process.id, &process.arrival,
+                   &process.runtime, &process.priority, &consumed) != 4) {
+            fprintf(stderr, "%s:%d: expected id, arrival, runtime, priority, and optional memsize\n",
+                    path, line_number);
+            free(items);
+            fclose(file);
+            return -1;
+        }
+
+        char *memsize_text = line + consumed;
+        while (isspace((unsigned char)*memsize_text)) {
+            memsize_text++;
+        }
+        process.memsize = 0;
+        if (*memsize_text != '\0') {
+            char *end = NULL;
+            errno = 0;
+            long memsize_value = strtol(memsize_text, &end, 10);
+            while (end != NULL && isspace((unsigned char)*end)) {
+                end++;
+            }
+            if (end == memsize_text || errno == ERANGE || *end != '\0' ||
+                memsize_value < INT_MIN || memsize_value > INT_MAX) {
+                fprintf(stderr, "%s:%d: memsize must be an integer\n",
+                        path, line_number);
+                free(items);
+                fclose(file);
+                return -1;
+            }
+            process.memsize = (int)memsize_value;
+        }
+
+        if (process.id < 0 || process.arrival < 1 || process.runtime <= 0 ||
             process.priority < 0 || process.priority > 10) {
             fprintf(stderr,
-                    "%s:%d: expected id, arrival >= 1, runtime > 0, priority in [0, 10]\n",
+                    "%s:%d: expected id >= 0, arrival >= 1, runtime > 0, priority in [0, 10]\n",
                     path,
                     line_number);
             free(items);
@@ -90,6 +124,7 @@ static int loadProcesses(const char *path, Process **out, size_t *count)
             return -1;
         }
 
+        /////Phase 2//////
         if (used == capacity) {
             capacity = capacity ? capacity * 2 : 16;
             Process *expanded = realloc(items, capacity * sizeof(*items));
@@ -199,7 +234,55 @@ static int loadResources(const char *path, ResourceRecord **out, size_t *count)
     *count = used;
     return 0;
 }
+/////Phase 2//////
 
+static int parseBonusValue(const char *text, int *mode)
+{
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (text == end || errno == ERANGE || *end != '\0' || value < 0 || value > 3) {
+        return -1;
+    }
+    *mode = (int)value;
+    return 0;
+}
+
+static int parseBonusMode(int argc, char **argv, int *mode, int *explicit_mode)
+{
+    *mode = 0;
+    *explicit_mode = 0;
+    const char *environment_value = getenv("OS_SCHEDULER_BONUS");
+    if (environment_value != NULL && *environment_value != '\0') {
+        if (parseBonusValue(environment_value, mode) == -1) {
+            return -1;
+        }
+        *explicit_mode = 1;
+    }
+
+    int command_line_seen = 0;
+    for (int i = 1; i < argc; ++i) {
+        const char *value = NULL;
+        if (strcmp(argv[i], "--bonus") == 0) {
+            if (++i >= argc) {
+                return -1;
+            }
+            value = argv[i];
+        } else if (strncmp(argv[i], "--bonus=", 8) == 0) {
+            value = argv[i] + 8;
+        } else {
+            return -1;
+        }
+        if (command_line_seen || parseBonusValue(value, mode) == -1) {
+            return -1;
+        }
+        command_line_seen = 1;
+        *explicit_mode = 1;
+    }
+    return 0;
+}
+
+    /////Phase 2//////
 static int launch(const char *path, char *const args[])
 {
     pid_t child = fork();
@@ -238,7 +321,7 @@ static void cleanup(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     struct sigaction signal_action;
     signal_action.sa_handler = onSignal;
@@ -254,6 +337,9 @@ int main(void)
     int algorithm;
     int quantum = 0;
     int context_switch = 0;
+    int memory_policy = 0;
+    int bonus_mode = 0;
+    int bonus_mode_explicit = 0;
 
     if (loadProcesses("processes.txt", &processes, &process_count) ||
         loadResources("resources.txt", &resources, &resource_count)) {
@@ -262,6 +348,11 @@ int main(void)
 
     if (!process_count) {
         fprintf(stderr, "processes.txt contains no processes\n");
+        goto fail;
+    }
+    if (parseBonusMode(argc, argv, &bonus_mode, &bonus_mode_explicit) == -1) {
+        fprintf(stderr,
+                "bonus mode must be 0..3 via --bonus N, --bonus=N, or OS_SCHEDULER_BONUS\n");
         goto fail;
     }
 
@@ -283,6 +374,21 @@ int main(void)
         goto fail;
     }
 
+    if (algorithm != 2) {
+        bonus_mode = 0;
+    }
+
+    if (algorithm == 2) {
+        for (size_t i = 0; i < process_count; ++i) {
+            if (processes[i].memsize < 1 || processes[i].memsize > 256) {
+                fprintf(stderr,
+                        "process %d has no valid memsize; RR requires values in [1, 256]\n",
+                        processes[i].id);
+                goto fail;
+            }
+        }
+    }
+
     if (algorithm == 2) {
         printf("Round Robin quantum: ");
         if (scanf("%d", &quantum) != 1 || quantum <= 0) {
@@ -300,6 +406,34 @@ int main(void)
     } else {
         context_switch = 1;
         printf("SJF and HPF use a fixed 1-second context switch.\n");
+    }
+
+    if (algorithm == 2) {
+        printf("Memory policy: 1) Worst Fit  2) Next Fit  3) Buddy\nChoice: ");
+        fflush(stdout);
+        if (scanf("%d", &memory_policy) != 1 ||
+            memory_policy < 1 || memory_policy > 3) {
+            fprintf(stderr, "invalid memory policy\n");
+            goto fail;
+        }
+
+        if (!bonus_mode_explicit) {
+            printf("Bonus mode: 0) None  1) Compaction  2) Swapping  3) Both\nChoice (default 0): ");
+            fflush(stdout);
+            int input_result = scanf("%d", &bonus_mode);
+            if (input_result == 1) {
+                if (bonus_mode < 0 || bonus_mode > 3) {
+                    fprintf(stderr, "invalid bonus mode\n");
+                    goto fail;
+                }
+            } else if (input_result == EOF) {
+                clearerr(stdin);
+                bonus_mode = 0;
+            } else {
+                fprintf(stderr, "invalid bonus mode\n");
+                goto fail;
+            }
+        }
     }
 
     queue_id = msgget(SCHEDULER_QUEUE_KEY, IPC_CREAT | 0666);
@@ -320,15 +454,21 @@ int main(void)
     char algorithm_arg[16];
     char quantum_arg[16];
     char context_arg[16];
+    char memory_policy_arg[16];
+    char bonus_mode_arg[16];
     snprintf(algorithm_arg, sizeof(algorithm_arg), "%d", algorithm);
     snprintf(quantum_arg, sizeof(quantum_arg), "%d", quantum);
     snprintf(context_arg, sizeof(context_arg), "%d", context_switch);
+    snprintf(memory_policy_arg, sizeof(memory_policy_arg), "%d", memory_policy);
+    snprintf(bonus_mode_arg, sizeof(bonus_mode_arg), "%d", bonus_mode);
 
     char *scheduler_args[] = {
         "./scheduler.out",
         algorithm_arg,
         quantum_arg,
         context_arg,
+        memory_policy_arg,
+        bonus_mode_arg,
         NULL
     };
     scheduler_pid = launch("./scheduler.out", scheduler_args);
@@ -369,6 +509,7 @@ int main(void)
                 message.arrival = processes[next_process].arrival;
                 message.runtime = processes[next_process].runtime;
                 message.priority = processes[next_process].priority;
+                message.memsize = processes[next_process].memsize;
 
                 if (sendMessage(&message)) {
                     goto running_fail;
@@ -400,9 +541,21 @@ int main(void)
     }
 
     destroyClk(false);
-    while (waitpid(scheduler_pid, NULL, 0) == -1 && errno == EINTR) {
-    }
+    int scheduler_status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(scheduler_pid, &scheduler_status, 0);
+    } while (waited == -1 && errno == EINTR);
     scheduler_pid = -1;
+
+    if (waited == -1 || !WIFEXITED(scheduler_status) ||
+        WEXITSTATUS(scheduler_status) != 0) {
+        fprintf(stderr, "scheduler exited unsuccessfully\n");
+        free(processes);
+        free(resources);
+        cleanup();
+        return 1;
+    }
 
     free(processes);
     free(resources);
