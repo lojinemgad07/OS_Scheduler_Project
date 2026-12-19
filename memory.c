@@ -8,14 +8,16 @@ static FILE *memory_log;
 
 int memoryInit(MemoryManager *memory)
 {
-    if (memory == NULL) {
+    if (memory == NULL)
+    {
         errno = EINVAL;
         return -1;
     }
 
     MemoryHole *initial = malloc(sizeof(*initial));
     MemoryBuddyBlock *initial_buddy = malloc(sizeof(*initial_buddy));
-    if (initial == NULL || initial_buddy == NULL) {
+    if (initial == NULL || initial_buddy == NULL)
+    {
         free(initial);
         free(initial_buddy);
         return -1;
@@ -26,7 +28,8 @@ int memoryInit(MemoryManager *memory)
     initial->next = NULL;
     memory->holes = initial;
     memory->next_fit_start = 0;
-    for (int order = 0; order <= MEMORY_BUDDY_MAX_ORDER; ++order) {
+    for (int order = 0; order <= MEMORY_BUDDY_MAX_ORDER; ++order)
+    {
         memory->buddy_free[order] = NULL;
     }
     initial_buddy->start = 0;
@@ -39,20 +42,24 @@ int memoryInit(MemoryManager *memory)
 
 void memoryDestroy(MemoryManager *memory)
 {
-    if (memory == NULL) {
+    if (memory == NULL)
+    {
         return;
     }
 
     MemoryHole *hole = memory->holes;
-    while (hole != NULL) {
+    while (hole != NULL)
+    {
         MemoryHole *next = hole->next;
         free(hole);
         hole = next;
     }
     memory->holes = NULL;
-    for (int order = 0; order <= MEMORY_BUDDY_MAX_ORDER; ++order) {
+    for (int order = 0; order <= MEMORY_BUDDY_MAX_ORDER; ++order)
+    {
         MemoryBuddyBlock *block = memory->buddy_free[order];
-        while (block != NULL) {
+        while (block != NULL)
+        {
             MemoryBuddyBlock *next = block->next;
             free(block);
             block = next;
@@ -64,39 +71,106 @@ void memoryDestroy(MemoryManager *memory)
     memory->bonus_mode = MEMORY_BONUS_NONE;
 }
 
+/*
+ * Take requested_size bytes from the LOW end of `hole`.
+ * The unused rest of the hole stays in the list; a hole that becomes empty is
+ * unlinked and freed. Shared by Worst Fit and Next Fit.
+ */
+static void carveFromHole(MemoryManager *memory, MemoryHole *hole,
+                          int requested_size, int *start, int *allocated_size)
+{
+    *start = hole->start;
+    *allocated_size = requested_size;
+    hole->start += requested_size;
+    hole->size -= requested_size;
+
+    if (hole->size == 0)
+    {
+        MemoryHole **link = &memory->holes;
+        while (*link != hole)
+        {
+            link = &(*link)->next;
+        }
+        *link = hole->next;
+        free(hole);
+    }
+}
+
 static int allocateWorstFit(MemoryManager *memory, int requested_size,
-                             int *start, int *allocated_size)
+                            int *start, int *allocated_size)
 {
     MemoryHole *best = NULL;
-    for (MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next) {
+    for (MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next)
+    {
         if (hole->size >= requested_size &&
-            (best == NULL || hole->size > best->size)) {
+            (best == NULL || hole->size > best->size))
+        {
             /* The list is address-sorted, so equal-sized ties keep the low address. */
             best = hole;
         }
     }
 
-    if (best == NULL) {
+    if (best == NULL)
+    {
         return 1;
     }
 
-    *start = best->start;
-    *allocated_size = requested_size;
-    best->start += requested_size;
-    best->size -= requested_size;
-
-    if (best->size == 0) {
-        MemoryHole **link = &memory->holes;
-        while (*link != best) {
-            link = &(*link)->next;
-        }
-        *link = best->next;
-        free(best);
-    }
+    carveFromHole(memory, best, requested_size, start, allocated_size);
     return 0;
 }
 
-//BUDDYYY
+/*
+ * Next Fit.
+ * The search starts at memory->next_fit_start (the address right after the last
+ * successful allocation, 0 at the beginning). Because the hole list is sorted by
+ * address:
+ *   - the first fitting hole with start >= next_fit_start is examined before
+ *     the wrap-around, so it wins immediately;
+ *   - a hole that starts BEFORE next_fit_start is only examined after the
+ *     wrap-around (with its full size), so we just remember the first one that fits.
+ * Only a successful allocation moves the cursor; failures and frees never do.
+ */
+static int allocateNextFit(MemoryManager *memory, int requested_size,
+                           int *start, int *allocated_size)
+{
+    int search_start = memory->next_fit_start;
+    MemoryHole *chosen = NULL;
+    MemoryHole *after_wrap = NULL;
+
+    for (MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next)
+    {
+        if (hole->size < requested_size)
+        {
+            continue;
+        }
+        if (hole->start >= search_start)
+        {
+            chosen = hole;
+            break;
+        }
+        if (after_wrap == NULL)
+        {
+            after_wrap = hole;
+        }
+    }
+
+    if (chosen == NULL)
+    {
+        chosen = after_wrap;
+    }
+    if (chosen == NULL)
+    {
+        return 1;
+    }
+
+    carveFromHole(memory, chosen, requested_size, start, allocated_size);
+
+    int next = *start + *allocated_size;
+    memory->next_fit_start = (next >= MEMORY_SIZE) ? 0 : next;
+    return 0;
+}
+
+// BUDDYYY
 static int GetBuddyorder(int requested_size)
 {
     int size = 1;
@@ -110,7 +184,6 @@ static int GetBuddyorder(int requested_size)
 
     return order;
 }
-
 
 static int InsertBuddy(MemoryManager *memory, int order, int start)
 {
@@ -141,8 +214,7 @@ static int InsertBuddy(MemoryManager *memory, int order, int start)
     return 0;
 }
 
-
-static int allocateBuddy(MemoryManager *memory, int requested_size,int *start,int *allocated_size)
+static int allocateBuddy(MemoryManager *memory, int requested_size, int *start, int *allocated_size)
 {
     int order = GetBuddyorder(requested_size);
     int currentOrder = order;
@@ -204,7 +276,7 @@ static int allocateBuddy(MemoryManager *memory, int requested_size,int *start,in
     return 0;
 }
 
-//lw for merging
+// lw for merging
 
 static int RemoveBuddy(MemoryManager *memory, int order, int start)
 {
@@ -231,7 +303,6 @@ static int RemoveBuddy(MemoryManager *memory, int order, int start)
 
     return 1;
 }
-
 
 static int freeBuddy(MemoryManager *memory, int start, int allocated_size)
 {
@@ -281,27 +352,22 @@ static int freeBuddy(MemoryManager *memory, int start, int allocated_size)
     return 0;
 }
 
-
-
-
-
-
-
-
-
 int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
                    int requested_size, int *start, int *allocated_size)
 {
     if (memory == NULL || start == NULL || allocated_size == NULL ||
-        requested_size < 1 || requested_size > MEMORY_MAX_REQUEST) {
+        requested_size < 1 || requested_size > MEMORY_MAX_REQUEST)
+    {
         errno = EINVAL;
         return -1;
     }
 
-    switch (policy) {
+    switch (policy)
+    {
     case MEMORY_POLICY_WORST_FIT:
         return allocateWorstFit(memory, requested_size, start, allocated_size);
     case MEMORY_POLICY_NEXT_FIT:
+        return allocateNextFit(memory, requested_size, start, allocated_size);
     case MEMORY_POLICY_BUDDY:
         return allocateBuddy(memory, requested_size, start, allocated_size);
     case MEMORY_POLICY_BEST_FIT:
@@ -311,48 +377,56 @@ int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
     }
 }
 
-int memoryFree(MemoryManager *memory,MemoryPolicy policy, int start, int allocated_size)
+int memoryFree(MemoryManager *memory, MemoryPolicy policy, int start, int allocated_size)
 {
     if (memory == NULL || start < 0 || allocated_size <= 0 ||
-        start > MEMORY_SIZE - allocated_size) {
+        start > MEMORY_SIZE - allocated_size)
+    {
         errno = EINVAL;
         return -1;
     }
 
     if (policy == MEMORY_POLICY_BUDDY)
     {
-    return freeBuddy(memory, start, allocated_size);
+        return freeBuddy(memory, start, allocated_size);
     }
 
     MemoryHole *previous = NULL;
     MemoryHole *current = memory->holes;
-    while (current != NULL && current->start < start) {
+    while (current != NULL && current->start < start)
+    {
         previous = current;
         current = current->next;
     }
 
     int end = start + allocated_size;
     if ((previous != NULL && previous->start + previous->size > start) ||
-        (current != NULL && end > current->start)) {
+        (current != NULL && end > current->start))
+    {
         errno = EINVAL;
         return -1;
     }
 
     MemoryHole *freed = malloc(sizeof(*freed));
-    if (freed == NULL) {
+    if (freed == NULL)
+    {
         return -1;
     }
     freed->start = start;
     freed->size = allocated_size;
     freed->next = current;
 
-    if (previous != NULL) {
+    if (previous != NULL)
+    {
         previous->next = freed;
-    } else {
+    }
+    else
+    {
         memory->holes = freed;
     }
 
-    if (previous != NULL && previous->start + previous->size == freed->start) {
+    if (previous != NULL && previous->start + previous->size == freed->start)
+    {
         previous->size += freed->size;
         previous->next = freed->next;
         free(freed);
@@ -360,7 +434,8 @@ int memoryFree(MemoryManager *memory,MemoryPolicy policy, int start, int allocat
     }
 
     while (freed->next != NULL &&
-           freed->start + freed->size == freed->next->start) {
+           freed->start + freed->size == freed->next->start)
+    {
         MemoryHole *next = freed->next;
         freed->size += next->size;
         freed->next = next->next;
@@ -372,17 +447,22 @@ int memoryFree(MemoryManager *memory,MemoryPolicy policy, int start, int allocat
 
 int memoryIsFullyFree(const MemoryManager *memory, MemoryPolicy policy)
 {
-    if (memory == NULL) {
+    if (memory == NULL)
+    {
         return 0;
     }
 
-    if (policy == MEMORY_POLICY_BUDDY) {
+    if (policy == MEMORY_POLICY_BUDDY)
+    {
         MemoryBuddyBlock *whole = memory->buddy_free[MEMORY_BUDDY_MAX_ORDER];
-        if (whole == NULL || whole->start != 0 || whole->next != NULL) {
+        if (whole == NULL || whole->start != 0 || whole->next != NULL)
+        {
             return 0;
         }
-        for (int order = 0; order < MEMORY_BUDDY_MAX_ORDER; ++order) {
-            if (memory->buddy_free[order] != NULL) {
+        for (int order = 0; order < MEMORY_BUDDY_MAX_ORDER; ++order)
+        {
+            if (memory->buddy_free[order] != NULL)
+            {
                 return 0;
             }
         }
@@ -395,23 +475,28 @@ int memoryIsFullyFree(const MemoryManager *memory, MemoryPolicy policy)
 
 int memoryTotalFree(const MemoryManager *memory, MemoryPolicy policy)
 {
-    if (memory == NULL) {
+    if (memory == NULL)
+    {
         return -1;
     }
 
     int total = 0;
-    if (policy == MEMORY_POLICY_BUDDY) {
-        for (int order = 0; order <= MEMORY_BUDDY_MAX_ORDER; ++order) {
+    if (policy == MEMORY_POLICY_BUDDY)
+    {
+        for (int order = 0; order <= MEMORY_BUDDY_MAX_ORDER; ++order)
+        {
             int block_size = 1 << order;
             for (const MemoryBuddyBlock *block = memory->buddy_free[order];
-                 block != NULL; block = block->next) {
+                 block != NULL; block = block->next)
+            {
                 total += block_size;
             }
         }
         return total;
     }
 
-    for (const MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next) {
+    for (const MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next)
+    {
         total += hole->size;
     }
     return total;
@@ -419,13 +504,17 @@ int memoryTotalFree(const MemoryManager *memory, MemoryPolicy policy)
 
 int memoryLargestFree(const MemoryManager *memory, MemoryPolicy policy)
 {
-    if (memory == NULL) {
+    if (memory == NULL)
+    {
         return -1;
     }
 
-    if (policy == MEMORY_POLICY_BUDDY) {
-        for (int order = MEMORY_BUDDY_MAX_ORDER; order >= 0; --order) {
-            if (memory->buddy_free[order] != NULL) {
+    if (policy == MEMORY_POLICY_BUDDY)
+    {
+        for (int order = MEMORY_BUDDY_MAX_ORDER; order >= 0; --order)
+        {
+            if (memory->buddy_free[order] != NULL)
+            {
                 return 1 << order;
             }
         }
@@ -433,8 +522,10 @@ int memoryLargestFree(const MemoryManager *memory, MemoryPolicy policy)
     }
 
     int largest = 0;
-    for (const MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next) {
-        if (hole->size > largest) {
+    for (const MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next)
+    {
+        if (hole->size > largest)
+        {
             largest = hole->size;
         }
     }
@@ -456,7 +547,8 @@ int memoryInternalFragmentation(const MemoryManager *memory)
 int memoryRecordAllocation(MemoryManager *memory, int requested_size,
                            int allocated_size)
 {
-    if (memory == NULL || requested_size < 1 || allocated_size < requested_size) {
+    if (memory == NULL || requested_size < 1 || allocated_size < requested_size)
+    {
         errno = EINVAL;
         return -1;
     }
@@ -468,7 +560,8 @@ int memoryRecordFree(MemoryManager *memory, int requested_size,
                      int allocated_size)
 {
     if (memory == NULL || requested_size < 1 || allocated_size < requested_size ||
-        memory->internal_fragmentation < allocated_size - requested_size) {
+        memory->internal_fragmentation < allocated_size - requested_size)
+    {
         errno = EINVAL;
         return -1;
     }
@@ -476,9 +569,49 @@ int memoryRecordFree(MemoryManager *memory, int requested_size,
     return 0;
 }
 
+/*
+ * Compaction bonus (contiguous policies only).
+ * After the scheduler has slid every allocated block towards address 0,
+ * all of the memory in [0, used_end) is allocated and everything from used_end
+ * to the end is one single free hole. This replaces the old hole list with that
+ * one hole. The next-fit cursor is left alone: it only moves on allocation.
+ */
+int memoryCompactHoles(MemoryManager *memory, int used_end)
+{
+    if (memory == NULL || used_end < 0 || used_end > MEMORY_SIZE)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+
+    MemoryHole *merged = NULL;
+    if (used_end < MEMORY_SIZE)
+    {
+        merged = malloc(sizeof(*merged));
+        if (merged == NULL)
+        {
+            return -1; /* nothing was changed */
+        }
+        merged->start = used_end;
+        merged->size = MEMORY_SIZE - used_end;
+        merged->next = NULL;
+    }
+
+    MemoryHole *hole = memory->holes;
+    while (hole != NULL)
+    {
+        MemoryHole *next = hole->next;
+        free(hole);
+        hole = next;
+    }
+    memory->holes = merged;
+    return 0;
+}
+
 int memoryLogInit(int enabled)
 {
-    if (!enabled) {
+    if (!enabled)
+    {
         return 0;
     }
 
@@ -490,7 +623,8 @@ int memoryLogInit(int enabled)
 int memoryLogAllocation(int time, int requested_size, int process_id,
                         int start, int allocated_size)
 {
-    if (memory_log == NULL || allocated_size <= 0) {
+    if (memory_log == NULL || allocated_size <= 0)
+    {
         errno = EINVAL;
         return -1;
     }
@@ -498,7 +632,9 @@ int memoryLogAllocation(int time, int requested_size, int process_id,
     if (fprintf(memory_log,
                 "At time %d allocated %d bytes for process %d from %d to %d\n",
                 time, requested_size, process_id, start,
-                start + allocated_size - 1) < 0 || fflush(memory_log) == EOF) {
+                start + allocated_size - 1) < 0 ||
+        fflush(memory_log) == EOF)
+    {
         return -1;
     }
     return 0;
@@ -507,7 +643,8 @@ int memoryLogAllocation(int time, int requested_size, int process_id,
 int memoryLogFree(int time, int requested_size, int process_id,
                   int start, int allocated_size)
 {
-    if (memory_log == NULL || allocated_size <= 0) {
+    if (memory_log == NULL || allocated_size <= 0)
+    {
         errno = EINVAL;
         return -1;
     }
@@ -515,7 +652,9 @@ int memoryLogFree(int time, int requested_size, int process_id,
     if (fprintf(memory_log,
                 "At time %d freed %d bytes from process %d from %d to %d\n",
                 time, requested_size, process_id, start,
-                start + allocated_size - 1) < 0 || fflush(memory_log) == EOF) {
+                start + allocated_size - 1) < 0 ||
+        fflush(memory_log) == EOF)
+    {
         return -1;
     }
     return 0;
@@ -523,7 +662,8 @@ int memoryLogFree(int time, int requested_size, int process_id,
 
 void memoryLogClose(void)
 {
-    if (memory_log != NULL) {
+    if (memory_log != NULL)
+    {
         fclose(memory_log);
         memory_log = NULL;
     }
