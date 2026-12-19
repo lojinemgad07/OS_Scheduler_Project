@@ -79,7 +79,8 @@ __attribute__((weak)) void policyCleanup(SchedulingAlgorithm algorithm)
 
 
 
-
+#define SWAP_WAIT_THRESHOLD 3 
+static FILE *swap_log = NULL;
 
 //for the mem queue
 typedef struct MemoryWaitNode {
@@ -159,6 +160,7 @@ static int receiveMessages(int qid, PCB **head, PCB **tail, SchedulerResourceEve
             p->runtime = m.runtime;
             p->memsize = m.memsize;
             p->memory_start = -1;
+            p->executed_at_swap_in = -1;
             p->remaining_time = m.runtime;
             p->original_priority = m.priority;
             p->effective_priority = m.priority;
@@ -231,7 +233,7 @@ static void accountElapsed(PCB *head, PCB *running, int *last_time, int now, int
             p->remaining_time -= used;
             *quantum_used += used;
         }
-        else if (p->state == READY)
+        else if (p->state == READY || p->state == SWAPPED)
         {
             p->waiting_time += elapsed;
         }
@@ -475,6 +477,183 @@ static void freeMemoryWaiters(MemoryWaitNode *head)
         head = next;
     }
 }
+
+//Swapingggg
+
+
+static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes, 
+PCB *running, MemoryWaitNode **wait_head, MemoryWaitNode **wait_tail,MemoryWaitNode **swapped_head, MemoryWaitNode **swapped_tail, SchedulingAlgorithm algorithm, int now)
+{
+    // Nobody is waiting for memory
+    if (*wait_head == NULL)
+        return 0;
+
+    PCB *waiter = (*wait_head)->process;
+
+    // The first waiter has not waited long enough yet
+    if (now - waiter->arrival_time < SWAP_WAIT_THRESHOLD)
+        return 0;
+
+    // Block size the waiter really needs (Buddy rounds up to a power of 2)
+    int needed = waiter->memsize;
+    if (policy == MEMORY_POLICY_BUDDY)
+    {
+        int size = 1;
+        while (size < needed)
+            size *= 2;
+        needed = size;
+    }
+
+    // Choose the victim: the allowed process with the most remaining time
+    PCB *victim = NULL;
+    for (PCB *p = processes; p != NULL; p = p->next)
+    {
+        if (p->state != READY || p == running)
+            continue;   // only processes waiting in the ready queue
+        if (!p->memory_allocated)
+            continue;
+        if (p->executed_at_swap_in == p->executed_time)
+            continue;   // swapped in and has not run yet: protected
+        if (p->remaining_time <= waiter->runtime)
+            continue;   // only a longer job gives way to a shorter one
+        if (p->memory_block_size < needed)
+            continue;   // freeing it would not be enough for the waiter
+
+        if (victim == NULL ||
+            p->remaining_time > victim->remaining_time ||
+            (p->remaining_time == victim->remaining_time && p->id > victim->id))
+        {
+            victim = p;
+        }
+    }
+
+    if (victim == NULL)
+        return 0;
+
+    // Prepare the swapped-queue node first, so a malloc failure changes nothing
+    MemoryWaitNode *node = malloc(sizeof(*node));
+    if (node == NULL)
+        return -1;
+
+    // Save the old addresses for swap.log
+    int old_start = victim->memory_start;
+    int old_end = victim->memory_end;
+
+    // Free the victim's memory (writes the "freed" line in memory.log)
+    if (memoryFree(memory, policy, victim->memory_start,
+                   victim->memory_block_size) == -1 ||
+        memoryRecordFree(memory, victim->memsize,
+                         victim->memory_block_size) == -1 ||
+        memoryLogFree(now, victim->memsize, victim->id, victim->memory_start,
+                      victim->memory_block_size) == -1)
+    {
+        free(node);
+        return -1;
+    }
+
+    victim->memory_allocated = 0;
+    victim->memory_start = -1;
+    victim->memory_end = -1;
+    victim->memory_block_size = 0;
+
+    // Take the victim out of the RR ready queue and put it in the swapped queue
+    processDispatched(victim, algorithm);
+    victim->state = SWAPPED;
+
+    node->process = victim;
+    node->next = NULL;
+    if (*swapped_tail == NULL)
+        *swapped_head = node;
+    else
+        (*swapped_tail)->next = node;
+    *swapped_tail = node;
+
+    // Give the freed memory to the waiter (writes the "allocated" line)
+    if (allocateForProcess(memory, policy, waiter, now) != 0)
+        return -1;   // cannot happen: the victim's block was big enough
+
+    // Only now remove the waiter from the memory wait queue
+    MemoryWaitNode *first = *wait_head;
+    *wait_head = first->next;
+    if (*wait_head == NULL)
+        *wait_tail = NULL;
+    free(first);
+
+    admitToReady(waiter, algorithm, now);
+
+    // Use any memory left over from the victim's block for the other waiters
+    if (admitMemoryWaiters(memory, policy, wait_head, wait_tail,algorithm, now) == -1)
+        return -1;
+
+    if (swap_log != NULL)
+    {
+        fprintf(swap_log,
+                "At time %d swapped out process %d from %d to %d for process %d\n",
+                now, victim->id, old_start, old_end, waiter->id);
+        fflush(swap_log);
+    }
+    return 1;
+}
+
+
+static int trySwapIn(MemoryManager *memory, MemoryPolicy policy,MemoryWaitNode **swapped_head, MemoryWaitNode **swapped_tail,
+SchedulingAlgorithm algorithm, int now)
+{
+    MemoryWaitNode *previous = NULL;
+    MemoryWaitNode *node = *swapped_head;
+
+    while (node != NULL)
+    {
+        MemoryWaitNode *next = node->next;
+        PCB *p = node->process;
+
+        int result = allocateForProcess(memory, policy, p, now);
+        if (result == -1)
+            return -1;
+
+        if (result == 1)
+        {
+            // Does not fit yet: keep its place
+            previous = node;
+            node = next;
+            continue;
+        }
+
+        // It fits: remove it from the swapped queue
+        if (previous == NULL)
+            *swapped_head = next;
+        else
+            previous->next = next;
+        if (*swapped_tail == node)
+            *swapped_tail = previous;
+        free(node);
+
+        // Back to the ready queue, protected until it runs again
+        p->state = READY;
+        p->executed_at_swap_in = p->executed_time;
+        processArrived(p, algorithm);
+
+        if (swap_log != NULL)
+        {
+            fprintf(swap_log,
+                    "At time %d swapped in process %d from %d to %d\n",
+                    now, p->id, p->memory_start, p->memory_end);
+            fflush(swap_log);
+        }
+
+        node = next;
+    }
+    return 0;
+}
+
+
+
+
+
+
+
+
+
 ////phase2////
 static void terminateChildren(PCB *head)
 {
@@ -630,6 +809,17 @@ int main(int argc, char **argv)
     SchedulerResourceEvent *resources = NULL;
     MemoryWaitNode *memory_wait_head = NULL;
     MemoryWaitNode *memory_wait_tail = NULL;
+
+    //for swapping
+    MemoryWaitNode *swapped_head = NULL;
+    MemoryWaitNode *swapped_tail = NULL;
+    int last_swap_check = -1;
+    if (bonus_mode == MEMORY_BONUS_SWAPPING)
+    {
+        swap_log = fopen("swap.log", "w");
+    }
+
+
     int input_ended = 0;
     int arrival_watermark = -1;
     int quantum_used = 0;
@@ -694,6 +884,17 @@ int main(int argc, char **argv)
             switch_pending = 1;
         }
 
+        // Swapping bonus
+        if (bonus_mode == MEMORY_BONUS_SWAPPING && memory_freed &&
+            trySwapIn(&memory, memory_policy, &swapped_head, &swapped_tail,
+                      algorithm, now) == -1)
+        {
+            perror("trySwapIn");
+            fatal_error = 1;
+            break;
+        }
+
+
         /* Finish and free first; then scan memory waiters before new arrivals. */
         if (algorithm == SCHED_RR && memory_freed &&
             admitMemoryWaiters(&memory, memory_policy,
@@ -744,6 +945,20 @@ int main(int argc, char **argv)
         if (fatal_error)
         {
             break;
+        }
+
+        /* Swapping bonus: at most one swap-out check per second, after all memory events. */
+        if (bonus_mode == MEMORY_BONUS_SWAPPING && now != last_swap_check)
+        {
+            last_swap_check = now;
+            if (trySwapOut(&memory, memory_policy, processes, running,
+                           &memory_wait_head, &memory_wait_tail,
+                           &swapped_head, &swapped_tail, algorithm, now) == -1)
+            {
+                perror("trySwapOut");
+                fatal_error = 1;
+                break;
+            }
         }
 
         updatePolicyPriorities(processes, now, algorithm);
@@ -896,7 +1111,7 @@ int main(int argc, char **argv)
                         fatal_error = 1;
                         break;
                     }
-                    if (memory_wait_head != NULL ||
+                    if (memory_wait_head != NULL || swapped_head != NULL ||
                         (algorithm == SCHED_RR &&
                          !memoryIsFullyFree(&memory, memory_policy)))
                     {
@@ -935,6 +1150,11 @@ int main(int argc, char **argv)
     destroyClk(false);
     freeData(processes, resources);
     freeMemoryWaiters(memory_wait_head);
+    freeMemoryWaiters(swapped_head);
+    if (swap_log != NULL)
+    {
+        fclose(swap_log);
+    }
     memoryDestroy(&memory);
     return fatal_error ? 1 : (stop_requested ? 130 : 0);
 }
