@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "process.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -71,31 +72,6 @@ void memoryDestroy(MemoryManager *memory)
     memory->bonus_mode = MEMORY_BONUS_NONE;
 }
 
-/*
- * Take requested_size bytes from the LOW end of `hole`.
- * The unused rest of the hole stays in the list; a hole that becomes empty is
- * unlinked and freed. Shared by Worst Fit and Next Fit.
- */
-static void carveFromHole(MemoryManager *memory, MemoryHole *hole,
-                          int requested_size, int *start, int *allocated_size)
-{
-    *start = hole->start;
-    *allocated_size = requested_size;
-    hole->start += requested_size;
-    hole->size -= requested_size;
-
-    if (hole->size == 0)
-    {
-        MemoryHole **link = &memory->holes;
-        while (*link != hole)
-        {
-            link = &(*link)->next;
-        }
-        *link = hole->next;
-        free(hole);
-    }
-}
-
 static int allocateWorstFit(MemoryManager *memory, int requested_size,
                             int *start, int *allocated_size)
 {
@@ -115,58 +91,92 @@ static int allocateWorstFit(MemoryManager *memory, int requested_size,
         return 1;
     }
 
-    carveFromHole(memory, best, requested_size, start, allocated_size);
+    *start = best->start;
+    *allocated_size = requested_size;
+    best->start += requested_size;
+    best->size -= requested_size;
+
+    if (best->size == 0)
+    {
+        MemoryHole **link = &memory->holes;
+        while (*link != best)
+        {
+            link = &(*link)->next;
+        }
+        *link = best->next;
+        free(best);
+    }
     return 0;
 }
 
-/*
- * Next Fit.
- * The search starts at memory->next_fit_start (the address right after the last
- * successful allocation, 0 at the beginning). Because the hole list is sorted by
- * address:
- *   - the first fitting hole with start >= next_fit_start is examined before
- *     the wrap-around, so it wins immediately;
- *   - a hole that starts BEFORE next_fit_start is only examined after the
- *     wrap-around (with its full size), so we just remember the first one that fits.
- * Only a successful allocation moves the cursor; failures and frees never do.
- */
 static int allocateNextFit(MemoryManager *memory, int requested_size,
                            int *start, int *allocated_size)
 {
-    int search_start = memory->next_fit_start;
     MemoryHole *chosen = NULL;
-    MemoryHole *after_wrap = NULL;
+    MemoryHole *chosen_prev = NULL;
 
-    for (MemoryHole *hole = memory->holes; hole != NULL; hole = hole->next)
+    /* Find the first hole whose starting address >= next_fit_start. */
+    MemoryHole *prev_after = NULL;
+    MemoryHole *first_after = memory->holes;
+    while (first_after != NULL && first_after->start < memory->next_fit_start)
     {
-        if (hole->size < requested_size)
+        prev_after = first_after;
+        first_after = first_after->next;
+    }
+
+    /* Pass 1: examine holes at or after next_fit_start in increasing order. */
+    for (MemoryHole *h = first_after, *p = prev_after;
+         h != NULL; p = h, h = h->next)
+    {
+        if (h->size >= requested_size)
         {
-            continue;
-        }
-        if (hole->start >= search_start)
-        {
-            chosen = hole;
+            chosen = h;
+            chosen_prev = p;
             break;
         }
-        if (after_wrap == NULL)
+    }
+
+    /* Pass 2: wrap around from address 0 up to first_after using full hole sizes. */
+    if (chosen == NULL)
+    {
+        for (MemoryHole *h = memory->holes, *p = NULL;
+             h != first_after; p = h, h = h->next)
         {
-            after_wrap = hole;
+            if (h->size >= requested_size)
+            {
+                chosen = h;
+                chosen_prev = p;
+                break;
+            }
         }
     }
 
     if (chosen == NULL)
     {
-        chosen = after_wrap;
-    }
-    if (chosen == NULL)
-    {
+        /* Failed allocation leaves next_fit_start unchanged. */
         return 1;
     }
 
-    carveFromHole(memory, chosen, requested_size, start, allocated_size);
+    *start = chosen->start;
+    *allocated_size = requested_size;
+    chosen->start += requested_size;
+    chosen->size -= requested_size;
 
-    int next = *start + *allocated_size;
-    memory->next_fit_start = (next >= MEMORY_SIZE) ? 0 : next;
+    if (chosen->size == 0)
+    {
+        if (chosen_prev != NULL)
+        {
+            chosen_prev->next = chosen->next;
+        }
+        else
+        {
+            memory->holes = chosen->next;
+        }
+        free(chosen);
+    }
+
+    int next_addr = *start + *allocated_size;
+    memory->next_fit_start = (next_addr >= MEMORY_SIZE) ? 0 : next_addr;
     return 0;
 }
 
@@ -350,6 +360,126 @@ static int freeBuddy(MemoryManager *memory, int start, int allocated_size)
     }
 
     return 0;
+}
+
+static int compareAllocatedByStart(const void *a, const void *b)
+{
+    const PCB *pa = *(const PCB *const *)a;
+    const PCB *pb = *(const PCB *const *)b;
+    return (pa->memory_start > pb->memory_start) -
+           (pa->memory_start < pb->memory_start);
+}
+
+int memoryCompact(MemoryManager *memory, MemoryPolicy policy,
+                  PCB *processes, int now, FILE *compaction_log)
+{
+    if (memory == NULL)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+
+    if (policy == MEMORY_POLICY_BUDDY || policy == MEMORY_POLICY_NONE)
+    {
+        return 0;
+    }
+
+    size_t count = 0;
+    for (PCB *p = processes; p != NULL; p = p->next)
+    {
+        if (p->memory_allocated && p->memory_block_size > 0)
+        {
+            count++;
+        }
+    }
+
+    PCB **allocated = NULL;
+    if (count > 0)
+    {
+        allocated = malloc(count * sizeof(*allocated));
+        if (allocated == NULL)
+        {
+            return -1;
+        }
+        size_t idx = 0;
+        for (PCB *p = processes; p != NULL; p = p->next)
+        {
+            if (p->memory_allocated && p->memory_block_size > 0)
+            {
+                allocated[idx++] = p;
+            }
+        }
+        qsort(allocated, count, sizeof(*allocated), compareAllocatedByStart);
+    }
+
+    int cursor = 0;
+    int moved = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        PCB *p = allocated[i];
+        if (p->memory_start != cursor)
+        {
+            int old_start = p->memory_start;
+            int old_end = p->memory_end;
+            p->memory_start = cursor;
+            p->memory_end = cursor + p->memory_block_size - 1;
+            moved = 1;
+
+            if (compaction_log != NULL)
+            {
+                fprintf(compaction_log,
+                        "At time %d compacted process %d from %d-%d to %d-%d\n",
+                        now, p->id, old_start, old_end,
+                        p->memory_start, p->memory_end);
+            }
+        }
+        cursor += p->memory_block_size;
+    }
+    free(allocated);
+
+    if (cursor < MEMORY_SIZE)
+    {
+        MemoryHole *single = malloc(sizeof(*single));
+        if (single == NULL)
+        {
+            return -1;
+        }
+        single->start = cursor;
+        single->size = MEMORY_SIZE - cursor;
+        single->next = NULL;
+
+        MemoryHole *hole = memory->holes;
+        while (hole != NULL)
+        {
+            MemoryHole *next = hole->next;
+            free(hole);
+            hole = next;
+        }
+        memory->holes = single;
+    }
+    else
+    {
+        MemoryHole *hole = memory->holes;
+        while (hole != NULL)
+        {
+            MemoryHole *next = hole->next;
+            free(hole);
+            hole = next;
+        }
+        memory->holes = NULL;
+    }
+
+    if (policy == MEMORY_POLICY_NEXT_FIT)
+    {
+        memory->next_fit_start = (cursor < MEMORY_SIZE) ? cursor : 0;
+    }
+
+    if (moved && compaction_log != NULL)
+    {
+        fflush(compaction_log);
+    }
+
+    return moved;
 }
 
 int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
@@ -566,45 +696,6 @@ int memoryRecordFree(MemoryManager *memory, int requested_size,
         return -1;
     }
     memory->internal_fragmentation -= allocated_size - requested_size;
-    return 0;
-}
-
-/*
- * Compaction bonus (contiguous policies only).
- * After the scheduler has slid every allocated block towards address 0,
- * all of the memory in [0, used_end) is allocated and everything from used_end
- * to the end is one single free hole. This replaces the old hole list with that
- * one hole. The next-fit cursor is left alone: it only moves on allocation.
- */
-int memoryCompactHoles(MemoryManager *memory, int used_end)
-{
-    if (memory == NULL || used_end < 0 || used_end > MEMORY_SIZE)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-
-    MemoryHole *merged = NULL;
-    if (used_end < MEMORY_SIZE)
-    {
-        merged = malloc(sizeof(*merged));
-        if (merged == NULL)
-        {
-            return -1; /* nothing was changed */
-        }
-        merged->start = used_end;
-        merged->size = MEMORY_SIZE - used_end;
-        merged->next = NULL;
-    }
-
-    MemoryHole *hole = memory->holes;
-    while (hole != NULL)
-    {
-        MemoryHole *next = hole->next;
-        free(hole);
-        hole = next;
-    }
-    memory->holes = merged;
     return 0;
 }
 

@@ -1,9 +1,13 @@
 #ifndef MEMORY_H
 #define MEMORY_H
 
+#include <stdio.h>
+
 #define MEMORY_SIZE 1024
 #define MEMORY_MAX_REQUEST 256
 #define MEMORY_BUDDY_MAX_ORDER 10
+
+struct PCB;
 
 typedef enum
 {
@@ -51,10 +55,9 @@ void memoryDestroy(MemoryManager *memory);
 int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
                    int requested_size, int *start, int *allocated_size);
 int memoryFree(MemoryManager *memory, MemoryPolicy policy, int start, int allocated_size);
+int memoryCompact(MemoryManager *memory, MemoryPolicy policy,
+                  struct PCB *processes, int now, FILE *compaction_log);
 int memoryIsFullyFree(const MemoryManager *memory, MemoryPolicy policy);
-
-/* Compaction bonus: replace the hole list with one hole [used_end, MEMORY_SIZE). */
-int memoryCompactHoles(MemoryManager *memory, int used_end);
 
 /* Fragmentation metrics are measured after the selected second's memory events. */
 int memoryTotalFree(const MemoryManager *memory, MemoryPolicy policy);

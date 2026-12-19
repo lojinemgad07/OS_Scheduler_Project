@@ -75,10 +75,7 @@ __attribute__((weak)) void policyCleanup(SchedulingAlgorithm algorithm)
 
 #define SWAP_WAIT_THRESHOLD 3
 static FILE *swap_log = NULL;
-
-/* Compaction bonus */
 static FILE *compaction_log = NULL;
-static PCB **process_list_head = NULL; /* points at main()'s process list head */
 
 // for the mem queue
 typedef struct MemoryWaitNode
@@ -370,103 +367,19 @@ static int enqueueMemoryWait(MemoryWaitNode **head, MemoryWaitNode **tail,
     return 0;
 }
 
-/* qsort helper: order allocated PCBs by their current start address. */
-static int compareByMemoryStart(const void *a, const void *b)
-{
-    const PCB *x = *(PCB *const *)a;
-    const PCB *y = *(PCB *const *)b;
-    return (x->memory_start > y->memory_start) -
-           (x->memory_start < y->memory_start);
-}
-
-/*
- * Compaction bonus: slide every allocated block towards address 0 (keeping
- * their relative order) so all free bytes become one hole at the end.
- * Moving memory takes no simulated CPU time. Every moved process gets its new
- * addresses, so a later free uses the right range.
- */
-static int compactMemory(MemoryManager *memory, int now)
-{
-    PCB *processes = process_list_head != NULL ? *process_list_head : NULL;
-
-    int count = 0;
-    int used = 0;
-    for (PCB *p = processes; p != NULL; p = p->next)
-    {
-        if (p->memory_allocated)
-        {
-            count++;
-            used += p->memory_block_size;
-        }
-    }
-    if (count == 0)
-    {
-        return 0;
-    }
-
-    PCB **blocks = malloc((size_t)count * sizeof(*blocks));
-    if (blocks == NULL)
-    {
-        return -1;
-    }
-    int i = 0;
-    for (PCB *p = processes; p != NULL; p = p->next)
-    {
-        if (p->memory_allocated)
-        {
-            blocks[i++] = p;
-        }
-    }
-    qsort(blocks, (size_t)count, sizeof(*blocks), compareByMemoryStart);
-
-    /* Rebuild the hole list first: if it fails, nothing has been moved yet. */
-    if (memoryCompactHoles(memory, used) == -1)
-    {
-        free(blocks);
-        return -1;
-    }
-
-    int cursor = 0;
-    for (i = 0; i < count; i++)
-    {
-        PCB *p = blocks[i];
-        if (p->memory_start != cursor)
-        {
-            int old_start = p->memory_start;
-            int old_end = p->memory_end;
-            p->memory_start = cursor;
-            p->memory_end = cursor + p->memory_block_size - 1;
-            if (compaction_log != NULL)
-            {
-                fprintf(compaction_log,
-                        "At time %d moved process %d from %d-%d to %d-%d\n",
-                        now, p->id, old_start, old_end,
-                        p->memory_start, p->memory_end);
-                fflush(compaction_log);
-            }
-        }
-        cursor += p->memory_block_size;
-    }
-
-    free(blocks);
-    return 0;
-}
-
 static int allocateForProcess(MemoryManager *memory, MemoryPolicy policy,
-                              PCB *process, int now)
+                              PCB *all_processes, PCB *process, int now)
 {
     int start;
     int allocated_size;
     int result = memoryAllocate(memory, policy, process->memsize,
                                 &start, &allocated_size);
-
-    /* No single hole fits, but enough bytes are free in total: compact and retry. */
     if (result == 1 &&
         (memory->bonus_mode & MEMORY_BONUS_COMPACTION) &&
         policy != MEMORY_POLICY_BUDDY &&
         memoryTotalFree(memory, policy) >= process->memsize)
     {
-        if (compactMemory(memory, now) == -1)
+        if (memoryCompact(memory, policy, all_processes, now, compaction_log) == -1)
         {
             return -1;
         }
@@ -518,6 +431,7 @@ static void admitToReady(PCB *process, SchedulingAlgorithm algorithm, int now)
 }
 
 static int admitMemoryWaiters(MemoryManager *memory, MemoryPolicy policy,
+                              PCB *all_processes,
                               MemoryWaitNode **head, MemoryWaitNode **tail,
                               SchedulingAlgorithm algorithm, int now)
 {
@@ -528,7 +442,7 @@ static int admitMemoryWaiters(MemoryManager *memory, MemoryPolicy policy,
     {
         MemoryWaitNode *next = node->next;
         PCB *process = node->process;
-        int result = allocateForProcess(memory, policy, process, now);
+        int result = allocateForProcess(memory, policy, all_processes, process, now);
         if (result == -1)
         {
             return -1;
@@ -661,7 +575,7 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
     *swapped_tail = node;
 
     // Give the freed memory to the waiter (writes the "allocated" line)
-    if (allocateForProcess(memory, policy, waiter, now) != 0)
+    if (allocateForProcess(memory, policy, processes, waiter, now) != 0)
         return -1; // cannot happen: the victim's block was big enough
 
     // Only now remove the waiter from the memory wait queue
@@ -674,7 +588,7 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
     admitToReady(waiter, algorithm, now);
 
     // Use any memory left over from the victim's block for the other waiters
-    if (admitMemoryWaiters(memory, policy, wait_head, wait_tail, algorithm, now) == -1)
+    if (admitMemoryWaiters(memory, policy, processes, wait_head, wait_tail, algorithm, now) == -1)
         return -1;
 
     if (swap_log != NULL)
@@ -687,7 +601,9 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
     return 1;
 }
 
-static int trySwapIn(MemoryManager *memory, MemoryPolicy policy, MemoryWaitNode **swapped_head, MemoryWaitNode **swapped_tail,
+static int trySwapIn(MemoryManager *memory, MemoryPolicy policy,
+                     PCB *all_processes,
+                     MemoryWaitNode **swapped_head, MemoryWaitNode **swapped_tail,
                      SchedulingAlgorithm algorithm, int now)
 {
     MemoryWaitNode *previous = NULL;
@@ -698,7 +614,7 @@ static int trySwapIn(MemoryManager *memory, MemoryPolicy policy, MemoryWaitNode 
         MemoryWaitNode *next = node->next;
         PCB *p = node->process;
 
-        int result = allocateForProcess(memory, policy, p, now);
+        int result = allocateForProcess(memory, policy, all_processes, p, now);
         if (result == -1)
             return -1;
 
@@ -889,7 +805,6 @@ int main(int argc, char **argv)
     PCB *processes = NULL;
     PCB *tail = NULL;
     PCB *running = NULL;
-    process_list_head = &processes;
     SchedulerResourceEvent *resources = NULL;
     MemoryWaitNode *memory_wait_head = NULL;
     MemoryWaitNode *memory_wait_tail = NULL;
@@ -898,12 +813,12 @@ int main(int argc, char **argv)
     MemoryWaitNode *swapped_head = NULL;
     MemoryWaitNode *swapped_tail = NULL;
     int last_swap_check = -1;
-    if (bonus_mode == MEMORY_BONUS_SWAPPING)
+    if (algorithm == SCHED_RR && (bonus_mode & MEMORY_BONUS_SWAPPING))
     {
         swap_log = fopen("swap.log", "w");
     }
-
-    if (algorithm == SCHED_RR && (bonus_mode & MEMORY_BONUS_COMPACTION))
+    if (algorithm == SCHED_RR && (bonus_mode & MEMORY_BONUS_COMPACTION) &&
+        memory_policy != MEMORY_POLICY_BUDDY)
     {
         compaction_log = fopen("compaction.log", "w");
     }
@@ -973,8 +888,8 @@ int main(int argc, char **argv)
         }
 
         // Swapping bonus
-        if (bonus_mode == MEMORY_BONUS_SWAPPING && memory_freed &&
-            trySwapIn(&memory, memory_policy, &swapped_head, &swapped_tail,
+        if ((bonus_mode & MEMORY_BONUS_SWAPPING) && memory_freed &&
+            trySwapIn(&memory, memory_policy, processes, &swapped_head, &swapped_tail,
                       algorithm, now) == -1)
         {
             perror("trySwapIn");
@@ -984,7 +899,7 @@ int main(int argc, char **argv)
 
         /* Finish and free first; then scan memory waiters before new arrivals. */
         if (algorithm == SCHED_RR && memory_freed &&
-            admitMemoryWaiters(&memory, memory_policy,
+            admitMemoryWaiters(&memory, memory_policy, processes,
                                &memory_wait_head, &memory_wait_tail,
                                algorithm, now) == -1)
         {
@@ -1007,7 +922,8 @@ int main(int argc, char **argv)
             {
                 if (algorithm == SCHED_RR)
                 {
-                    int result = allocateForProcess(&memory, memory_policy, p, now);
+                    int result = allocateForProcess(&memory, memory_policy,
+                                                    processes, p, now);
                     if (result == -1)
                     {
                         perror("memory allocation");
@@ -1035,7 +951,7 @@ int main(int argc, char **argv)
         }
 
         /* Swapping bonus: at most one swap-out check per second, after all memory events. */
-        if (bonus_mode == MEMORY_BONUS_SWAPPING && now != last_swap_check)
+        if ((bonus_mode & MEMORY_BONUS_SWAPPING) && now != last_swap_check)
         {
             last_swap_check = now;
             if (trySwapOut(&memory, memory_policy, processes, running,
