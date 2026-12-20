@@ -115,7 +115,6 @@ static int allocateNextFit(MemoryManager *memory, int requested_size,
     MemoryHole *chosen = NULL;
     MemoryHole *chosen_prev = NULL;
 
-    /* Find the first hole whose starting address >= next_fit_start. */
     MemoryHole *prev_after = NULL;
     MemoryHole *first_after = memory->holes;
     while (first_after != NULL && first_after->start < memory->next_fit_start)
@@ -124,7 +123,6 @@ static int allocateNextFit(MemoryManager *memory, int requested_size,
         first_after = first_after->next;
     }
 
-    /* Pass 1: examine holes at or after next_fit_start in increasing order. */
     for (MemoryHole *h = first_after, *p = prev_after;
          h != NULL; p = h, h = h->next)
     {
@@ -136,7 +134,6 @@ static int allocateNextFit(MemoryManager *memory, int requested_size,
         }
     }
 
-    /* Pass 2: wrap around from address 0 up to first_after using full hole sizes. */
     if (chosen == NULL)
     {
         for (MemoryHole *h = memory->holes, *p = NULL;
@@ -153,7 +150,6 @@ static int allocateNextFit(MemoryManager *memory, int requested_size,
 
     if (chosen == NULL)
     {
-        /* Failed allocation leaves next_fit_start unchanged. */
         return 1;
     }
 
@@ -249,13 +245,13 @@ static int allocateBuddy(MemoryManager *memory, int requested_size, int *start, 
 
     int blockStart = block->start;
 
-    // Calculate the selected block size
+    // get selected block size
     int size = 1;
 
     for (int i = 0; i < currentOrder; i++)
         size *= 2;
 
-    // Split until we reach the required size
+    // Split until l7ad the req size
     while (currentOrder > order)
     {
         size /= 2;
@@ -264,7 +260,6 @@ static int allocateBuddy(MemoryManager *memory, int requested_size, int *start, 
         if (InsertBuddy(memory, currentOrder,
                         blockStart + size) == -1)
         {
-            // Undo completed splits if malloc fails
             for (int j = currentOrder + 1; j < foundOrder; j++)
             {
                 free(memory->buddy_free[j]);

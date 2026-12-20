@@ -194,7 +194,6 @@ static int receiveMessages(int qid, PCB **head, PCB **tail, SchedulerResourceEve
             node->event.release_time = m.release_time;
             node->next = *resource_head;
             *resource_head = node;
-            /* The HPF/resource module consumes these retained events. */
         }
         else if (m.type == MSG_TIME)
         {
@@ -496,17 +495,14 @@ static void freeMemoryWaiters(MemoryWaitNode *head)
 static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes,
                       PCB *running, MemoryWaitNode **wait_head, MemoryWaitNode **wait_tail, MemoryWaitNode **swapped_head, MemoryWaitNode **swapped_tail, SchedulingAlgorithm algorithm, int now)
 {
-    // Nobody is waiting for memory
     if (*wait_head == NULL)
         return 0;
 
     PCB *waiter = (*wait_head)->process;
 
-    // The first waiter has not waited long enough yet
     if (now - waiter->arrival_time < SWAP_WAIT_THRESHOLD)
         return 0;
 
-    // Block size the waiter really needs (Buddy rounds up to a power of 2)
     int needed = waiter->memsize;
     if (policy == MEMORY_POLICY_BUDDY)
     {
@@ -516,20 +512,19 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
         needed = size;
     }
 
-    // Choose the victim: the allowed process with the most remaining time
     PCB *victim = NULL;
     for (PCB *p = processes; p != NULL; p = p->next)
     {
         if (p->state != READY || p == running)
-            continue; // only processes waiting in the ready queue
+            continue; 
         if (!p->memory_allocated)
             continue;
         if (p->executed_at_swap_in == p->executed_time)
-            continue; // swapped in and has not run yet: protected
+            continue; 
         if (p->remaining_time <= waiter->runtime)
-            continue; // only a longer job gives way to a shorter one
+            continue;
         if (p->memory_block_size < needed)
-            continue; // freeing it would not be enough for the waiter
+            continue;
 
         if (victim == NULL ||
             p->remaining_time > victim->remaining_time ||
@@ -542,16 +537,13 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
     if (victim == NULL)
         return 0;
 
-    // Prepare the swapped-queue node first, so a malloc failure changes nothing
     MemoryWaitNode *node = malloc(sizeof(*node));
     if (node == NULL)
         return -1;
 
-    // Save the old addresses for swap.log
     int old_start = victim->memory_start;
     int old_end = victim->memory_end;
 
-    // Free the victim's memory (writes the "freed" line in memory.log)
     if (memoryFree(memory, policy, victim->memory_start,
                    victim->memory_block_size) == -1 ||
         memoryRecordFree(memory, victim->memsize,
@@ -568,7 +560,6 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
     victim->memory_end = -1;
     victim->memory_block_size = 0;
 
-    // Take the victim out of the RR ready queue and put it in the swapped queue
     processDispatched(victim, algorithm);
     victim->state = SWAPPED;
 
@@ -580,11 +571,9 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
         (*swapped_tail)->next = node;
     *swapped_tail = node;
 
-    // Give the freed memory to the waiter (writes the "allocated" line)
     if (allocateForProcess(memory, policy, processes, waiter, now) != 0)
-        return -1; // cannot happen: the victim's block was big enough
+        return -1; 
 
-    // Only now remove the waiter from the memory wait queue
     MemoryWaitNode *first = *wait_head;
     *wait_head = first->next;
     if (*wait_head == NULL)
@@ -593,7 +582,6 @@ static int trySwapOut(MemoryManager *memory, MemoryPolicy policy, PCB *processes
 
     admitToReady(waiter, algorithm, now);
 
-    // Use any memory left over from the victim's block for the other waiters
     if (admitMemoryWaiters(memory, policy, processes, wait_head, wait_tail, algorithm, now) == -1)
         return -1;
 
@@ -626,13 +614,11 @@ static int trySwapIn(MemoryManager *memory, MemoryPolicy policy,
 
         if (result == 1)
         {
-            // Does not fit yet: keep its place
             previous = node;
             node = next;
             continue;
         }
 
-        // It fits: remove it from the swapped queue
         if (previous == NULL)
             *swapped_head = next;
         else
@@ -641,7 +627,6 @@ static int trySwapIn(MemoryManager *memory, MemoryPolicy policy,
             *swapped_tail = previous;
         free(node);
 
-        // Back to the ready queue, protected until it runs again
         p->state = READY;
         p->executed_at_swap_in = p->executed_time;
         processArrived(p, algorithm);
@@ -916,7 +901,6 @@ int main(int argc, char **argv)
             break;
         }
 
-        /* Finish and free first; then scan memory waiters before new arrivals. */
         if (algorithm == SCHED_RR && memory_freed &&
             admitMemoryWaiters(&memory, memory_policy, processes,
                                &memory_wait_head, &memory_wait_tail,
@@ -927,7 +911,6 @@ int main(int argc, char **argv)
             break;
         }
 
-        /* Wait until every arrival for this second is available before ordering them. */
         if (!input_ended && arrival_watermark < now)
         {
             usleep(1000);
@@ -969,7 +952,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        /* Swapping bonus: at most one swap-out check per second, after all memory events. */
+        //swapping
         if ((bonus_mode & MEMORY_BONUS_SWAPPING) && now != last_swap_check)
         {
             last_swap_check = now;

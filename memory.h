@@ -41,8 +41,8 @@ typedef struct MemoryBuddyBlock
 
 typedef struct
 {
-    MemoryHole *holes;  /* Sorted free holes for contiguous policies. */
-    int next_fit_start; /* Shared cursor for the Next Fit policy. */
+    MemoryHole *holes;  
+    int next_fit_start; 
     MemoryBuddyBlock *buddy_free[MEMORY_BUDDY_MAX_ORDER + 1];
     int internal_fragmentation;
     MemoryBonusMode bonus_mode;
@@ -51,7 +51,6 @@ typedef struct
 int memoryInit(MemoryManager *memory);
 void memoryDestroy(MemoryManager *memory);
 
-/* Return 0 on success, 1 when no hole fits, and -1 on error. */
 int memoryAllocate(MemoryManager *memory, MemoryPolicy policy,
                    int requested_size, int *start, int *allocated_size);
 int memoryFree(MemoryManager *memory, MemoryPolicy policy, int start, int allocated_size);
@@ -59,7 +58,6 @@ int memoryCompact(MemoryManager *memory, MemoryPolicy policy,
                   struct PCB *processes, int now, FILE *compaction_log);
 int memoryIsFullyFree(const MemoryManager *memory, MemoryPolicy policy);
 
-/* Fragmentation metrics are measured after the selected second's memory events. */
 int memoryTotalFree(const MemoryManager *memory, MemoryPolicy policy);
 int memoryLargestFree(const MemoryManager *memory, MemoryPolicy policy);
 int memoryExternalFragmentation(const MemoryManager *memory, MemoryPolicy policy);
@@ -69,7 +67,6 @@ int memoryRecordAllocation(MemoryManager *memory, int requested_size,
 int memoryRecordFree(MemoryManager *memory, int requested_size,
                      int allocated_size);
 
-/* memory.log is opened/truncated only when enabled (RR). */
 int memoryLogInit(int enabled);
 int memoryLogAllocation(int time, int requested_size, int process_id,
                         int start, int allocated_size);
