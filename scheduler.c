@@ -411,6 +411,12 @@ static int allocateForProcess(MemoryManager *memory, MemoryPolicy policy,
     process->memory_end = start + allocated_size - 1;
     process->memory_block_size = allocated_size;
     process->memory_allocated = 1;
+
+    if (process->memory_waiting)
+    {
+        process->executed_at_swap_in = process->executed_time;
+    }
+
     return 0;
 }
 
@@ -833,6 +839,19 @@ int main(int argc, char **argv)
     int warned_no_policy = 0;
     int fatal_error = 0;
 
+    FILE *fragmentation_log = NULL;
+    int last_fragmentation_time = -1;
+
+    if (algorithm == SCHED_RR)
+   {
+    fragmentation_log = fopen("fragmentation.log", "w");
+
+    if (fragmentation_log != NULL)
+        fprintf(fragmentation_log, "Time\tInternal\tExternal\n");
+    else
+        perror("fragmentation.log");
+   }
+
     while (!stop_requested)
     {
         int now = getClk();
@@ -962,6 +981,14 @@ int main(int argc, char **argv)
                 fatal_error = 1;
                 break;
             }
+        }
+
+        if (fragmentation_log != NULL && now != last_fragmentation_time)
+        {
+          fprintf(fragmentation_log, "%d\t%d\t%d\n", now,memoryInternalFragmentation(&memory),memoryExternalFragmentation(&memory, memory_policy));
+
+          fflush(fragmentation_log);
+          last_fragmentation_time = now;
         }
 
         updatePolicyPriorities(processes, now, algorithm);
@@ -1160,6 +1187,10 @@ int main(int argc, char **argv)
     if (compaction_log != NULL)
     {
         fclose(compaction_log);
+    }
+    if (fragmentation_log != NULL)
+    {
+    fclose(fragmentation_log);
     }
     memoryDestroy(&memory);
     return fatal_error ? 1 : (stop_requested ? 130 : 0);

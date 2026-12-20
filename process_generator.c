@@ -352,7 +352,7 @@ int main(int argc, char **argv)
     }
     if (parseBonusMode(argc, argv, &bonus_mode, &bonus_mode_explicit) == -1) {
         fprintf(stderr,
-                "bonus mode must be 0..3 via --bonus N, --bonus=N, or OS_SCHEDULER_BONUS\n");
+                "bonus mode must be 0..2 via --bonus N, --bonus=N, or OS_SCHEDULER_BONUS\n");
         goto fail;
     }
 
@@ -418,11 +418,11 @@ int main(int argc, char **argv)
         }
 
         if (!bonus_mode_explicit) {
-            printf("Bonus mode: 0) None  1) Compaction  2) Swapping  3) Both\nChoice (default 0): ");
+            printf("Bonus mode: 0) None  1) Compaction  2) Swapping  \nChoice (default 0): ");
             fflush(stdout);
             int input_result = scanf("%d", &bonus_mode);
             if (input_result == 1) {
-                if (bonus_mode < 0 || bonus_mode > 3) {
+                if (bonus_mode < 0 || bonus_mode > 2) {
                     fprintf(stderr, "invalid bonus mode\n");
                     goto fail;
                 }
